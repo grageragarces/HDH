@@ -145,4 +145,14 @@ or if you've found a bug!
 
 ## Citation
 
-More formal citation and paper preprint coming soon. Stay tuned for updates.
+```
+@article{garces2026hdh,
+  title={HDH: A Python Library for Hypergraph-Based Distributed Quantum Computing Partitioning},
+  author={Garces, Maria Gragera},
+  journal={Journal of Open Source Software},
+  volume={11},
+  number={127},
+  pages={10912},
+  year={2026}
+}
+```
