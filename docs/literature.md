@@ -1,4 +1,22 @@
 
+The HDH library is described in the following **journal article**:
+
+* [Journal of Open Source Software](https://joss.theoj.org/papers/10.21105/joss.10912) (2026): HDH: A Python Library for Hypergraph-Based Distributed Quantum Computing Partitioning
+
+If you use HDH in your work, please cite it:
+
+```bibtex
+@article{garces2026hdh,
+  title={HDH: A Python Library for Hypergraph-Based Distributed Quantum Computing Partitioning},
+  author={Garces, Maria Gragera},
+  journal={Journal of Open Source Software},
+  volume={11},
+  number={127},
+  pages={10912},
+  year={2026}
+}
+```
+
 HDHs and associated projects have been presented at the following **conferences**:
 
 * [SIGCOMM25](https://conferences.sigcomm.org/sigcomm/2025/) POSTER: Distributed Quantum Computing Across Heterogeneous Hardware with Hybrid Dependency Hypergraphs
