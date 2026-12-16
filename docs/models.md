@@ -291,11 +291,62 @@ hdh_graph = from_qiskit(qc) # Generate HDH
 fig = plot_hdh(hdh_graph) # Visualize HDH
 ```
 
-### Reconverting partitioned HDHs back to Qiskit
-*Note this is a feature under construction and may fail*
+### Turning a partitioned HDH into a distributed circuit
 
-After partitioning an HDH you can recover one Qiskit ``QuantumCircuit`` per QPU using ``partitions_to_qiskit``.
-Each sub-circuit contains only the gates whose qubits are entirely local to that partition; cross-partition gates are excluded (they become teledata/telegate communication primitives in a full DQC implementation).
+``to_distributed_qiskit`` builds one runnable Qiskit circuit from an HDH and a partition. It computes the same thing as the original circuit, but only Bell pairs and classical bits cross between QPUs:
+
+```python
+from qiskit import QuantumCircuit
+from hdh.converters import from_qiskit, to_distributed_qiskit
+from hdh.passes.cut import compute_cut
+
+qc = QuantumCircuit(4, 4)
+qc.h(0)
+qc.cx(0, 1)
+qc.cx(1, 2)
+qc.cx(2, 3)
+qc.measure(range(4), range(4))
+
+hdh = from_qiskit(qc)
+partitions, cut_cost = compute_cut(hdh, k=2, cap=3)
+
+distributed = to_distributed_qiskit(hdh, partitions)
+print(distributed.circuit.draw())
+print(f"{distributed.ebits} Bell pairs, {distributed.classical_bits} classical bits")
+for transfer in distributed.communications:
+    print(transfer)
+```
+
+Each cut is replaced by a communication primitive, teledata or telegate. Both use one Bell pair (the gate labelled "bell", the only one acting across QPUs) and two classical bits.
+
+**Teledata** moves a qubit to another QPU, when the partition assigns it to different QPUs over time. After the two corrections, ``bell_b`` holds the state that ``state`` had:
+
+![Teledata circuit](img/teledata.svg){ width=700 }
+
+**Telegate** runs a gate across two QPUs while its control stays where it is. The first measurement and correction make ``bell_b`` a copy of the control, which then controls the gate locally on QPU B; the second ones undo the copy. Here the gate is a CNOT:
+
+![Telegate circuit](img/telegate.svg){ width=700 }
+
+To get these circuits in Qiskit:
+
+```python
+from qiskit.circuit.library import ZGate
+from hdh.passes.primitives import teledata, telegate
+
+print(teledata().draw())
+print(telegate().draw())         # remote CNOT
+print(telegate(ZGate()).draw())  # remote CZ
+```
+
+By default the option needing fewest Bell pairs is chosen for each gate; pass ``primitives=["teledata"]`` or ``primitives=["telegate"]`` to allow only one. Telegate alone can't move a qubit, so it needs a partition that keeps every qubit on one QPU, such as the bins from ``metis_telegate``, and gates that have a control.
+
+In the circuit, QPU ``i`` owns the registers ``qpu<i>`` (its qubits) and ``qpu<i>_comm`` (its Bell pair halves, which come on top of the capacity given to the partitioner). ``distributed.to_hdh()`` returns the distributed circuit as an HDH, along with the nodes of each QPU.
+
+A Bell pair is never shared between gates, so the count is what the partition costs without further optimisation.
+
+### Getting only the local part of each partition
+
+``partitions_to_qiskit`` returns one Qiskit ``QuantumCircuit`` per QPU with only the gates whose qubits are entirely local to that partition. Cross-partition gates are left out, so together these circuits don't compute what the original did.
 
 ```python
 from qiskit import QuantumCircuit

@@ -1,123 +1,110 @@
-"""
-This module is still under development and is subject to change.
-It currently implements a limited amount of quantum communication primitives for Qiskit circuits.
-The goal is to provide SDK agnostic primitives that can be translated from the Circuit class to other SDKs.
-This work is still ongoing.
+"""Quantum communication primitives, as Qiskit circuits.
+
+Two devices that share a Bell pair can use it, with local gates and classical
+messages, to either
+
+- move a qubit's state to the other device (teledata), or
+- run a controlled gate across the two devices (telegate).
+
+Each costs one Bell pair and two classical bits. `teledata` and `telegate` are
+the standalone circuits. The helpers they are made of also build the circuits
+returned by `hdh.converters.to_distributed_qiskit`.
 """
 
-from qiskit import QuantumCircuit, QuantumRegister
-from qiskit.circuit import Instruction
-from qiskit.circuit.library import XGate
+from qiskit import QuantumCircuit
+from qiskit.circuit import Gate
+from qiskit.circuit.library import CXGate, XGate
+
+# Label of the only gate that acts across devices, so Bell pairs can be found
+# (to count them, or to attach network noise).
+BELL_LABEL = "bell"
+
+
+def _bell_pair(qc: QuantumCircuit, a, b) -> None:
+    """Share a Bell pair between `a` and `b`, both in state 0."""
+    qc.h(a)
+    qc.append(CXGate(label=BELL_LABEL), [a, b])
+
+
+def _teleport(qc: QuantumCircuit, source, bell_source, bell_target, bits) -> None:
+    """Move `source`'s state onto `bell_target`, using the Bell pair."""
+    qc.cx(source, bell_source)
+    qc.h(source)
+    qc.measure(source, bits[0])
+    qc.measure(bell_source, bits[1])
+    with qc.if_test((bits[1], 1)):
+        qc.x(bell_target)
+    with qc.if_test((bits[0], 1)):
+        qc.z(bell_target)
+
+
+def _cat_entangle(qc: QuantumCircuit, control, bell_control, bell_target, bit) -> None:
+    """Make `bell_target` a copy of `control` in the computational basis."""
+    qc.cx(control, bell_control)
+    qc.measure(bell_control, bit)
+    with qc.if_test((bit, 1)):
+        qc.x(bell_target)
+
+
+def _cat_disentangle(qc: QuantumCircuit, control, bell_target, bit) -> None:
+    """Undo `_cat_entangle`, leaving `control` as if it had acted directly."""
+    qc.h(bell_target)
+    qc.measure(bell_target, bit)
+    with qc.if_test((bit, 1)):
+        qc.z(control)
+
 
 def teledata() -> QuantumCircuit:
-    """
-    Standard quantum teleportation protocol.
-    Qubit layout:
-      q[0] — input to be teleported (qin)
-      q[1] — half of Bell pair (sender side)
-      q[2] — half of Bell pair (receiver side)
-    Classical layout:
-      c[0], c[1] — measurement bits
+    """Quantum teleportation of one qubit between two devices.
+
+    Qubits:
+        - ``q[0]``: the state to send (sender)
+        - ``q[1]``: Bell pair half (sender)
+        - ``q[2]``: Bell pair half (receiver), which ends up holding the state
+
+    ``c[0]`` and ``c[1]`` hold the measurements of ``q[0]`` and ``q[1]``, which
+    the sender transmits to the receiver.
+
+    Examples:
+        >>> qc = teledata()
+        >>> qc.num_qubits, qc.num_clbits
+        (3, 2)
     """
     qc = QuantumCircuit(3, 2, name="teledata")
-    qc.h(1)
-    qc.cx(1, 2)
-    qc.cx(0, 1)
-    qc.h(0)
-    qc.measure([0, 1], [0, 1])
-    qc.cx(2, 1)
-    qc.cz(2, 0)
+    _bell_pair(qc, 1, 2)
+    _teleport(qc, 0, 1, 2, qc.clbits)
     return qc
 
-def telegate(gate: Instruction = XGate()) -> QuantumCircuit:
+
+def telegate(gate: Gate = XGate()) -> QuantumCircuit:
+    """Controlled `gate` whose control and target sit on different devices.
+
+    Args:
+        gate: The single-qubit gate to control. The default, X, gives a remote
+            CNOT.
+
+    Qubits:
+        - ``q[0]``: control (first device)
+        - ``q[1]``: target (second device)
+        - ``q[2]``: Bell pair half (first device)
+        - ``q[3]``: Bell pair half (second device)
+
+    ``c[0]`` is sent from the first device to the second, ``c[1]`` back.
+
+    Examples:
+        >>> qc = telegate()
+        >>> qc.num_qubits, qc.num_clbits
+        (4, 2)
     """
-    Generic remote gate application using gate teleportation.
-    Qubit layout:
-      q[0] — control/input qubit
-      q[1] — target qubit where gate will appear
-      q[2] — cat/mediator qubit
-    Classical layout:
-      c[0], c[1] — measurement outcomes
-    """
-    qc = QuantumCircuit(3, 2, name="telegate")
-    qc.cx(0, 2)
-    qc.h(0)
-    qc.measure(0, 0)
-    qc.measure(2, 1)
-    qc.append(gate, [1])
+    qc = QuantumCircuit(4, 2, name="telegate")
+    _bell_pair(qc, 2, 3)
+    _cat_entangle(qc, 0, 2, 3, qc.clbits[0])
+    qc.append(gate.control(), [3, 1])
+    _cat_disentangle(qc, 0, 3, qc.clbits[1])
     return qc
+
 
 DEFAULT_PRIMITIVES = {
     "tp": teledata,
-    "cat": telegate
+    "cat": telegate,
 }
-
-  
-# =====================================================================
-#                        PRIMITIVES
-# =====================================================================
-# The following block contains “primitives / rewrite” scaffolding and helpers.
-
-# class AncillaAllocator:
-#     def __init__(self):
-#         self.counter = 0
-#     def new(self, base: str, time: int):
-#         name = f"{base}_anc{self.counter}_t{time}"
-#         self.counter += 1
-#         return name
-
-# def implement_comm_primitives(partitioned_hdhs, model="circuit", sdk="qiskit", primitives=None):
-#     if model != "circuit" or sdk != "qiskit":
-#         raise NotImplementedError("Only circuit + qiskit is currently supported.")
-    
-#     primitives = primitives or DEFAULT_PRIMITIVES
-#     circuits = []
-
-#     for hdh in partitioned_hdhs:
-#         qc = QuantumCircuit(hdh.get_num_qubits())
-        
-#         for edge in hdh.hyperedges:
-#             if hdh.edge_role.get(edge) in {"teledata", "telegate"}:
-#                 label = hdh.gate_name.get(edge)
-#                 if label in primitives:
-#                     # call the primitive circuit
-#                     subcircuit = primitives[label](0, 1, 0)  # qubit indices placeholder
-#                     required_qubits = max(qc.num_qubits, subcircuit.num_qubits)
-
-#                     if len(qc.qubits) < required_qubits:
-#                         # Extend the circuit with additional qubits
-#                         extra = required_qubits - len(qc.qubits)
-#                         qc.add_register(QuantumRegister(extra))
-
-#                     qc.append(subcircuit.to_instruction(), qc.qubits[:subcircuit.num_qubits])
-        
-#         circuits.append(qc)
-
-#     return circuits
-
-# def extract_qidx(n):
-#     m = re.search(r'q(?:[A-Za-z_]*?)(\d+)', n)
-#     if m:
-#         return int(m.group(1))
-#     raise ValueError(f"[ERROR] extract_qidx failed on: {n}")
-
-# def extract_cidx(n):
-#     m = re.search(r'c(?:[A-Za-z_]*?)(\d+)', n)
-#     if m:
-#         return int(m.group(1))
-#     raise ValueError(f"[ERROR] extract_cidx failed on: {n}")
-
-# def get_logical_qubit(node_id: str) -> str:
-#     return node_id.split('_')[0]
-
-# def select_comm_primitive(role, node_type, allowed):
-#     if role == "teledata":
-#         return "tp" if "tp" in allowed["quantum"] else "cat"
-#     elif role == "telegate":
-#         return "cat"
-#     elif role == "classical":
-#         return "ccom" if "ccom" in allowed["classical"] else "crep"
-#     raise ValueError(f"Unknown role: {role}")
-
-# def cut_and_rewrite_hdh(...):
-#     ...

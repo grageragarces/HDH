@@ -1,6 +1,5 @@
 """
 This code is currently under development and is subject to change.
-Full integration with primitives is still pending.
 
 Partitioning utilities:
 - HDH-based (node-level, hypergraph-aware) greedy partititioning

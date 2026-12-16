@@ -52,6 +52,12 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.converters.qiskit_converter.partitions_to_qiskit
 
+::: hdh.converters.distributed_converter.to_distributed_qiskit
+
+::: hdh.converters.distributed_converter.DistributedCircuit
+
+::: hdh.converters.distributed_converter.Communication
+
 ::: hdh.converters.qasm_converter.from_qasm
 
 ::: hdh.converters.cirq_converter.from_cirq
@@ -73,6 +79,12 @@ Auto-generated from the library's docstrings.
 ::: hdh.passes.cut.metis_telegate
 
 ::: hdh.passes.cut.cost
+
+## Communication Primitives
+
+::: hdh.passes.primitives.teledata
+
+::: hdh.passes.primitives.telegate
 
 ## Communication Scheduling
 
