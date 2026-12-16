@@ -77,6 +77,8 @@
         <ul>
     <li class="toctree-l4"><a class="reference internal" href="#the-three-phases">The three phases</a>
     </li>
+    <li class="toctree-l4"><a class="reference internal" href="#devices-of-different-sizes-and-network-distances">Devices of different sizes and network distances</a>
+    </li>
         </ul>
     </li>
     <li class="toctree-l3"><a class="reference internal" href="#worked-example">Worked Example</a>
@@ -194,6 +196,27 @@ If an operation produces multiple successor nodes, each is evaluated independent
 <h5 id="phase-3-residual-assignment">Phase 3: Residual assignment</h5>
 <p>If unassigned nodes remain after all bins have been instantiated, the algorithm places them by best fit, taking the next remaining node and assigning it at minimum incremental cost. A node may go to a bin only if doing so neither introduces a new qubit beyond that bin's remaining capacity nor creates a split the slot budget cannot cover. Among bins of equal incremental cost, one that already owns the node's qubit wins, since that placement is free where any other spends a slot.</p>
 <p>Because the slot budget is maintained throughout, a node can only be left unplaced when the instance admits no assignment at all — that is, when <code>k × cap</code> is smaller than the number of distinct qubits in the workload. Rather than return a partial partition, which would silently under-report the cut cost, <code>compute_cut</code> raises <code>RuntimeError</code> in that case.</p>
+<h4 id="devices-of-different-sizes-and-network-distances">Devices of different sizes and network distances</h4>
+<p><code>cap</code> is either one number shared by every device, or a list with one capacity per device. With unequal capacities, the number of available slots is their sum instead of <code>k × cap</code>, and the largest device is filled first.</p>
+<p>By default all devices count as neighbours. If some are further apart than others, pass <code>dist</code>, a <code>k × k</code> matrix of distances such as the number of hops between devices:</p>
+<pre><code class="language-python">from hdh.models.circuit import Circuit
+from hdh.passes.cut import compute_cut, partition_logical_qubit_size
+
+circuit = Circuit()
+for q in range(8):
+    circuit.add_instruction(&quot;cx&quot;, [q, q + 1])
+hdh = circuit.build_hdh()
+
+# Three devices with 4, 3 and 2 qubits, connected in a line: 0 - 1 - 2
+distances = [[0, 1, 2],
+             [1, 0, 1],
+             [2, 1, 0]]
+
+partitions, cut_cost = compute_cut(hdh, k=3, cap=[4, 3, 2], dist=distances)
+print(partition_logical_qubit_size(hdh, partitions))  # [4, 3, 2]
+</code></pre>
+<p>Cuts between distant devices then cost more. <code>compute_cut</code> tries several orders of filling the devices and keeps the partition with the lowest distance-weighted cost. The returned cost is still the plain number of cut hyperedges, so it can be compared with partitions made without <code>dist</code>.</p>
+<p><code>kahypar_cutter</code> also accepts one capacity per device, but not <code>dist</code>.</p>
 <hr />
 <h3 id="worked-example">Worked Example</h3>
 <p>The following walks through the greedy partitioner step by step on a small artificial computation, so you can see exactly how the three phases play out in practice.</p>
@@ -311,8 +334,8 @@ Two versions are included (qubit and node based):</p>
 <li>Vertices are <em>logical qubits</em>.</li>
 <li>Each HDH hyperedge contributes a hyperedge over the qubits that appear in it.</li>
 <li>KaHyPar then runs its multilevel hypergraph partitioning pipeline (coarsening → initial partition → refinement), configured by an INI file (e.g., <code>km1_kKaHyPar_sea20.ini</code>).</li>
-<li>Capacity is expressed as a <em>balance constraint</em> via KaHyPar’s <code>epsilon</code> (derived from <code>cap</code> relative to the ideal target size <code>n/k</code>). </li>
-<li>This means the partitioner primarily “knows” about <strong>balancing qubit counts</strong>; it does not model HDH-specific capacity nuances (for example, heterogeneous per-QPU capacities, or time-expanded node effects), and any “capacity” notion lives inside the balance constraint.</li>
+<li>With a single <code>cap</code>, capacity is expressed as a <em>balance constraint</em> via KaHyPar’s <code>epsilon</code> (derived from <code>cap</code> relative to the ideal target size <code>n/k</code>). With one capacity per device, each becomes the maximum weight of its block.</li>
+<li>This means the partitioner primarily “knows” about <strong>balancing qubit counts</strong>; it does not model HDH-specific capacity nuances (for example, time-expanded node effects), and any “capacity” notion lives inside the balance constraint.</li>
 </ul>
 <p><strong><code>kahypar_cutter_nodebalanced</code>:</strong></p>
 <ul>

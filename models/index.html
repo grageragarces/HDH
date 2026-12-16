@@ -366,10 +366,68 @@ qc.measure_all()
 hdh_graph = from_qiskit(qc) # Generate HDH
 fig = plot_hdh(hdh_graph) # Visualize HDH
 </code></pre>
-<h3 id="reconverting-partitioned-hdhs-back-to-qiskit">Reconverting partitioned HDHs back to Qiskit</h3>
-<p><em>Note this is a feature under construction and may fail</em></p>
-<p>After partitioning an HDH you can recover one Qiskit <code>QuantumCircuit</code> per QPU using <code>partitions_to_qiskit</code>.
-Each sub-circuit contains only the gates whose qubits are entirely local to that partition; cross-partition gates are excluded (they become teledata/telegate communication primitives in a full DQC implementation).</p>
+<h3 id="turning-a-partitioned-hdh-into-a-distributed-circuit">Turning a partitioned HDH into a distributed circuit</h3>
+<p><code>to_distributed_qiskit</code> builds one runnable Qiskit circuit from an HDH and a partition. It computes the same thing as the original circuit, but only Bell pairs and classical bits cross between QPUs:</p>
+<pre><code class="language-python">from qiskit import QuantumCircuit
+from hdh.converters import from_qiskit, to_distributed_qiskit
+from hdh.passes.cut import compute_cut
+
+qc = QuantumCircuit(4, 4)
+qc.h(0)
+qc.cx(0, 1)
+qc.cx(1, 2)
+qc.cx(2, 3)
+qc.measure(range(4), range(4))
+
+hdh = from_qiskit(qc)
+partitions, cut_cost = compute_cut(hdh, k=2, cap=3)
+
+distributed = to_distributed_qiskit(hdh, partitions)
+print(distributed.circuit.draw())
+print(f&quot;{distributed.ebits} Bell pairs, {distributed.classical_bits} classical bits&quot;)
+for transfer in distributed.communications:
+    print(transfer)
+</code></pre>
+<p>Each cut is replaced by a communication primitive, teledata or telegate. Both use one Bell pair (the gate labelled "bell", the only one acting across QPUs) and two classical bits.</p>
+<p><strong>Teledata</strong> moves a qubit to another QPU, when the partition assigns it to different QPUs over time. After the two corrections, <code>bell_b</code> holds the state that <code>state</code> had:</p>
+<p><img alt="Teledata circuit" src="../img/teledata.svg" width="700" /></p>
+<p><strong>Telegate</strong> runs a gate across two QPUs while its control stays where it is. The first measurement and correction make <code>bell_b</code> a copy of the control, which then controls the gate locally on QPU B; the second ones undo the copy. Here the gate is a CNOT:</p>
+<p><img alt="Telegate circuit" src="../img/telegate.svg" width="700" /></p>
+<p>To get these circuits in Qiskit:</p>
+<pre><code class="language-python">from qiskit.circuit.library import ZGate
+from hdh.passes.primitives import teledata, telegate
+
+print(teledata().draw())
+print(telegate().draw())         # remote CNOT
+print(telegate(ZGate()).draw())  # remote CZ
+</code></pre>
+<p>By default the option needing fewest Bell pairs is chosen for each gate; pass <code>primitives=["teledata"]</code> or <code>primitives=["telegate"]</code> to allow only one. Telegate alone can't move a qubit, so it needs a partition that keeps every qubit on one QPU, such as the bins from <code>metis_telegate</code>, and gates that have a control.</p>
+<p>In the circuit, QPU <code>i</code> owns the registers <code>qpu&lt;i&gt;</code> (its qubits) and <code>qpu&lt;i&gt;_comm</code> (its Bell pair halves, which come on top of the capacity given to the partitioner). <code>distributed.to_hdh()</code> returns the distributed circuit as an HDH, along with the nodes of each QPU.</p>
+<p>A Bell pair is never shared between gates, so the count is what the partition costs without further optimisation.</p>
+<h3 id="simulating-noisy-links">Simulating noisy links</h3>
+<p>Links between QPUs are usually much noisier than the gates inside them. <code>distributed.noise_model</code> sets both levels separately, for simulation with <a href="https://qiskit.github.io/qiskit-aer/">Qiskit Aer</a> (<code>pip install 'hdh[aer]'</code>). Continuing the example above:</p>
+<pre><code class="language-python">from qiskit import transpile
+from qiskit.result import marginal_counts
+from qiskit_aer import AerSimulator
+
+for fidelity in (1.0, 0.95, 0.8):
+    noise = distributed.noise_model(bell_fidelity=fidelity, gate_error=0.001, readout_error=0.001)
+    simulator = AerSimulator(noise_model=noise)
+    result = simulator.run(transpile(distributed.circuit, simulator), shots=10_000).result()
+
+    # Keep the 4 bits of the original circuit, which come before the corrections.
+    counts = marginal_counts(result, range(4)).get_counts()
+    good = counts.get(&quot;0000&quot;, 0) + counts.get(&quot;1111&quot;, 0)
+    print(f&quot;Bell pair fidelity {fidelity}: {good / 10_000:.1%} of shots are valid GHZ outcomes&quot;)
+</code></pre>
+<ul>
+<li><code>bell_fidelity</code> is the fidelity of the Bell pairs shared between QPUs, from 1 (perfect) to 0.25 (pure noise). Give one value for every link, or one per link: <code>{(0, 1): 0.95, (1, 2): 0.9}</code>.</li>
+<li><code>gate_error</code> is the average error rate of two-qubit gates inside a QPU.</li>
+<li><code>readout_error</code> is the probability that a measurement gives the wrong bit. It also affects the measurements made by teledata and telegate.</li>
+</ul>
+<p>Gate and link errors are modelled as depolarizing noise. Single-qubit gates are ideal, and qubits don't lose coherence while they wait for a link. The result is an ordinary Aer <code>NoiseModel</code>, so you can add other errors to it. Always transpile the circuit for the simulator, as above, and build a new noise model for each distributed circuit, because it depends on which QPU each qubit is on.</p>
+<h3 id="getting-only-the-local-part-of-each-partition">Getting only the local part of each partition</h3>
+<p><code>partitions_to_qiskit</code> returns one Qiskit <code>QuantumCircuit</code> per QPU with only the gates whose qubits are entirely local to that partition. Cross-partition gates are left out, so together these circuits don't compute what the original did.</p>
 <pre><code class="language-python">from qiskit import QuantumCircuit
 from hdh.converters import from_qiskit, partitions_to_qiskit
 from hdh.passes.cut import compute_cut

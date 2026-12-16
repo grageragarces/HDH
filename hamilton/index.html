@@ -85,6 +85,10 @@
     </li>
     <li class="toctree-l3"><a class="reference internal" href="#4-deep-m-adaptive-rus-noisy-photonic-link-crossover">4. Deep-\(m\) Adaptive RUS &amp; Noisy Photonic Link Crossover</a>
     </li>
+    <li class="toctree-l3"><a class="reference internal" href="#5-joint-locc-dynamic-teledata-32q100q-double-factorization-photonic-latency-40q-block-mps">5. Joint LOCC, Dynamic TeleData, 32q–100q Double Factorization, Photonic Latency, &amp; 40q Block-MPS</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#6-parametric-distributed-ansatze-qaoa-uccsd-cut-aware-adapt-vqe">6. Parametric Distributed Ansätze (QAOA, UCCSD, &amp; Cut-Aware ADAPT-VQE)</a>
+    </li>
         </ul>
     </li>
     <li class="toctree-l2"><a class="reference internal" href="#scope-and-honest-limitations">Scope and Honest Limitations</a>
@@ -397,6 +401,39 @@ noisy_cross = evaluate_noisy_rus_crossover(plan, fidelities=(0.99, 0.995, 0.999)
 <h3 id="4-deep-m-adaptive-rus-noisy-photonic-link-crossover">4. Deep-<span class="arithmatex">\(m\)</span> Adaptive RUS &amp; Noisy Photonic Link Crossover</h3>
 <p>At deep halving depth <span class="arithmatex">\(m=8\)</span> (<span class="arithmatex">\(256\)</span> steps), certified <span class="arithmatex">\(\Pi_k^{\mathrm{meas}}\)</span> Adaptive RUS reduces ideal expected ebits by <strong><code>28.7–108.2×</code></strong> vs. Fixed-Cat (<code>13,824 → 127.8</code> on 12q <span class="arithmatex">\(\mathrm{H}_6\)</span>). Under noisy photonic links, <strong>native weak-entanglement links</strong> (error <span class="arithmatex">\(\propto H_2(\sin^2\alpha)\)</span>) overtake Hybrid-Cat at <span class="arithmatex">\(m^* = 2\text{--}3\)</span> (retaining <strong><code>11.9×</code> higher survival</strong> on 12q <span class="arithmatex">\(\mathrm{H}_6\)</span> at <span class="arithmatex">\(m=6, F=0.999\)</span>: <code>0.845 vs 0.071</code>), whereas naively consuming full noisy Bell pairs per RUS attempt (<strong>Bell-converted RUS</strong>) performs strictly worse than Hybrid-Cat at every <span class="arithmatex">\(m\)</span>:</p>
 <p><img alt="PySCF 16q-20q validation and noisy RUS hardware crossover" src="../img/hamilton/fig9_reviewer_hardening.svg" /></p>
+<h3 id="5-joint-locc-dynamic-teledata-32q100q-double-factorization-photonic-latency-40q-block-mps">5. Joint LOCC, Dynamic <code>TeleData</code>, 32q–100q Double Factorization, Photonic Latency, &amp; 40q Block-MPS</h3>
+<p><code>hdh.hamilton</code> also provides modular passes for large active spaces, dynamic qubit migration, photonic link wall-clock latency, beyond-statevector verification, and parametric variational ansätze:</p>
+<ul>
+<li><strong>Joint Multi-Gate LOCC Cutting:</strong> Pass <code>cutting_mode="joint_locc_global"</code> to <code>compute_exact_hybrid_pareto</code> to halve the asymptotic log-overhead exponent from <span class="arithmatex">\(16\pi\|H_b\|_1\)</span> to <span class="arithmatex">\(8\pi\|H_b\|_1\)</span> inside the same exact <span class="arithmatex">\(O(R \cdot E_{\mathrm{tot}})\)</span> Knapsack DP.</li>
+<li><strong>Dynamic <code>TeleData</code> + <code>TeleGate</code> Migration:</strong> <code>optimize_dynamic_teledata_telegate</code> + <code>build_dynamic_hamilton_hdh</code> jointly optimize per-layer <code>EdgeRole.TELEGATE</code> costs against inter-layer <code>EdgeRole.TELEDATA</code> qubit migrations (<code>-66.7%</code> ping-pong Bell pairs on 16q–64q 2D Heisenberg grids, exact live <code>hdh.passes.cut.cost</code> match).</li>
+<li><strong>QPU-Aligned Block-BK &amp; 32q–100q Double Factorization:</strong> <code>mo_integrals_to_mapped_hamilton_proc(..., mapping="block_bk")</code> eliminates global Bravyi–Kitaev's <code>+176%</code> cross-QPU leakage penalty (<code>-69.3%</code> vs. global BK, <code>-15.3%</code> vs. JW on 16q 4-QPU <span class="arithmatex">\(\mathrm{H}_8\)</span>), while <code>compile_distributed_double_factorization</code> cuts Bell pairs by <strong><code>9.1–20.1×</code></strong> across real 32q–100q <code>PySCF</code> molecules (<code>H16</code> 32q through <code>H50</code> 100q in <code>0.16–3.40 s</code>).</li>
+<li><strong>Photonic Link-Layer &amp; Distillation Latency:</strong> <code>benchmark_plan_photonic_wallclock</code> simulates stochastic optical heralding (<code>200 Hz–20 kHz</code>), finite communication buffers <span class="arithmatex">\(B\)</span>, memory <span class="arithmatex">\(T_2\)</span>, and BBPSSW distillation (<code>3.2–160×</code> wall-clock speedups).</li>
+<li><strong>QPU-Aligned Block-MPS Verification (<code>BlockMPS</code>):</strong> Coarse-grained QPU-site tensor-network verifier with zero intra-QPU SVDs (<code>372×</code> more accurate and <code>1.9×</code> faster than C++ 1D MPS on 16q 6-31G <span class="arithmatex">\(\mathrm{H}_4\)</span>, plus exact inter-QPU von Neumann and Rényi-<span class="arithmatex">\(1/2\)</span> seam entropy <span class="arithmatex">\(S_{1/2}\)</span>).</li>
+</ul>
+<p><img alt="32q-100q Double Factorization and photonic link wall-clock latency" src="../img/hamilton/fig11_phase2_100q_and_photonic.svg" /></p>
+<p><img alt="QPU-Aligned Block-MPS and 16q-40q accuracy verification" src="../img/hamilton/fig10_mps_block_mps_40q.svg" /></p>
+<h3 id="6-parametric-distributed-ansatze-qaoa-uccsd-cut-aware-adapt-vqe">6. Parametric Distributed Ansätze (<code>QAOA</code>, <code>UCCSD</code>, &amp; Cut-Aware <code>ADAPT-VQE</code>)</h3>
+<p>Every QAOA cost layer, UCCSD excitation, and ADAPT-VQE pool operator can be compiled <strong>once</strong> into a reusable <code>HDH</code> partition and Cat-burst skeleton (<code>ParametricDistributedAnsatz</code>), with microsecond angle-aware Joint-LOCC re-allocation at live optimizer parameters <span class="arithmatex">\(\vec{\theta}\)</span>:</p>
+<pre><code class="language-python">from hdh.hamilton import (
+    Partition,
+    build_qaoa_parametric_ansatz,
+    build_uccsd_fermionic_pool,
+    run_distributed_adapt_vqe,
+)
+from hdh.passes.cut import cost as hdh_cut_cost
+
+# Compile-once 16-qubit (4x4 QPU) weighted MaxCut QAOA skeleton
+edges = [(i, i + 1, 0.9) for i in range(15)] + [(0, 4, 0.55), (1, 5, 0.05), (2, 6, 0.06)]
+part = Partition(tuple(q // 4 for q in range(16)))
+qaoa = build_qaoa_parametric_ansatz(16, edges, p_layers=2, capacities=(4, 4, 4, 4), partition=part)
+
+# Re-solve exact Joint-LOCC Knapsack at live angles theta (microseconds!)
+snap = qaoa.reallocate_for_parameters([0.22, 0.40, 0.22, 0.40], max_gamma_sq=100.0, cutting_mode=&quot;joint_locc_global&quot;)
+g, psets = qaoa.to_hdh_graph(snap)
+q_ebits, n_cut = hdh_cut_cost(g, psets)
+assert int(round(q_ebits)) == snap.remaining_cat_ebits
+</code></pre>
+<p>On localized 8q <span class="arithmatex">\(\mathrm{H}_4\)</span> (<code>2×4</code> QPUs, 14 iterations), <code>run_distributed_adapt_vqe(..., comm_penalty=3.0)</code> beats standard ADAPT-VQE in <strong>both</strong> energy accuracy (<code>1.34 mHa</code> chemical accuracy vs. <code>17.47 mHa</code>) and communication (<code>22 → 8</code> pure Cat-ebits, dropping to <strong><code>0</code> Bell pairs</strong> at <span class="arithmatex">\(\Gamma^2 = 10.0\)</span> under Joint-LOCC), while cutting 16q–32q multi-QPU MaxCut QAOA communication by <strong><code>90.3–94.2%</code></strong> vs. naive CNOTs.</p>
 <hr />
 <h2 id="scope-and-honest-limitations">Scope and Honest Limitations</h2>
 <ul>
