@@ -1,4 +1,5 @@
 from .qiskit_converter import from_qiskit, to_qiskit, partitions_to_qiskit
+from .distributed_converter import to_distributed_qiskit
 from .qasm_converter import from_qasm
 
 # These SDKs are optional extras (see pyproject.toml's [tool.poetry.extras]);

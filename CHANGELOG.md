@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `hdh.converters.to_distributed_qiskit` turns a partitioned circuit HDH into one
+  runnable Qiskit circuit, replacing every cut with teledata or telegate (#2).
+- `DistributedCircuit.noise_model` builds a Qiskit Aer noise model with separate
+  noise levels for the links between devices and for the devices themselves
+  (#43). It needs the new `aer` extra: `pip install 'hdh[aer]'`.
+
+### Fixed
+
+- `teledata()` teleports its input: the X correction was applied backwards.
+- `telegate()` applies a controlled gate. It applied the gate whatever the
+  control's value, and used no Bell pair. It now has four qubits: control,
+  target and the two Bell pair halves.
+- `to_qiskit` keeps operations in an order that gives the original circuit. A
+  measurement followed by a gate on the same qubit could come back swapped, and
+  a conditional multi-qubit gate could run before gates it depends on.
+- `to_qiskit` restores the angles of `u1` and `u2` gates, and keeps `reset`
+  instead of skipping it.
+
 ## 1.1.0
 
 Adds Hamiltonian compilation and communication scheduling. Existing APIs are

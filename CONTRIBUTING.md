@@ -9,7 +9,7 @@ Please open an issue at https://github.com/grageragarces/HDH/issues. For bugs,
 include:
 
 - the HDH version (`pip show hdh`) and Python version,
-- which optional extras are installed (`cirq`, `pennylane`, `braket`, `kahypar`, `metis`),
+- which optional extras are installed (`cirq`, `pennylane`, `braket`, `kahypar`, `metis`, `aer`),
 - a minimal snippet that reproduces the problem, and
 - the full traceback or the incorrect output you observed.
 

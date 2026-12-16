@@ -6,6 +6,10 @@ import pytest
 # whole module, which is how the hdh_to_qiskit -> to_qiskit rename went unnoticed.
 from qiskit import ClassicalRegister, QuantumCircuit
 from qiskit.circuit.classical import expr
+from qiskit.circuit.library import (
+    CPhaseGate, PhaseGate, RXGate, RYGate, RZGate, U1Gate, U2Gate, U3Gate, UGate,
+)
+from qiskit.quantum_info import Operator
 
 from hdh.converters.qiskit_converter import (
     from_qiskit,
@@ -364,6 +368,57 @@ class TestQiskitRoundtrip:
 
         assert qc2.data[0].operation.name == "rx"
         assert qc2.data[0].operation.params[0] == pytest.approx(1.2345)
+
+    def test_measurement_stays_before_later_gates_on_the_qubit(self):
+        # The measurement and the x share a timestep, so sorting by time alone
+        # ordered them by set iteration order. Several qubits make a lucky
+        # pass unlikely.
+        n = 6
+        qc = QuantumCircuit(n, n)
+        for q in range(n):
+            qc.h(q)
+            qc.measure(q, q)
+            qc.x(q)
+
+        back = to_qiskit(from_qiskit(qc))
+
+        for q in range(n):
+            names = [i.operation.name for i in back.data if back.qubits[q] in i.qubits]
+            assert names == ["h", "measure", "x"]
+
+    def test_conditional_two_qubit_gate_waits_for_both_qubits(self):
+        qc = QuantumCircuit(3, 2)
+        qc.measure(2, 0)
+        for _ in range(4):
+            qc.h(1)
+        with qc.if_test((qc.clbits[0], 1)):
+            qc.cz(0, 1)
+        qc.measure(0, 1)
+        qc.x(0)
+        qc.x(1)
+
+        back = to_qiskit(from_qiskit(qc))
+
+        names = [i.operation.name for i in back.data if back.qubits[1] in i.qubits]
+        assert names == ["h"] * 4 + ["if_else", "x"]
+        names = [i.operation.name for i in back.data if back.qubits[0] in i.qubits]
+        assert names == ["if_else", "measure", "x"]
+
+    @pytest.mark.parametrize("gate", [
+        RXGate(0.7), RYGate(0.7), RZGate(0.7), PhaseGate(0.7), CPhaseGate(0.7),
+        U1Gate(0.7), U2Gate(0.3, 0.9), U3Gate(0.2, 0.5, 0.8), UGate(0.2, 0.5, 0.8),
+    ], ids=lambda g: g.name)
+    def test_parametric_gates_survive_the_roundtrip(self, gate):
+        qc = QuantumCircuit(gate.num_qubits)
+        qc.append(gate, range(gate.num_qubits))
+        assert Operator(to_qiskit(from_qiskit(qc))).equiv(Operator(qc))
+
+    def test_reset_survives_the_roundtrip(self):
+        qc = QuantumCircuit(1)
+        qc.h(0)
+        qc.reset(0)
+        qc.x(0)
+        assert [i.operation.name for i in to_qiskit(from_qiskit(qc)).data] == ["h", "reset", "x"]
 
     def test_partitions_to_qiskit_uses_local_qubit_count(self):
         # Regression test for JOSS review issue #69: a partition holding qubits

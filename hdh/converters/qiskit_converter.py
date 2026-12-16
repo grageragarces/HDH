@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from qiskit import QuantumCircuit, ClassicalRegister
+import heapq
 import sys
 import os
-from typing import List, Optional, Set
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Set, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from hdh.hdh import HDH
 from qiskit.circuit import Clbit
@@ -16,7 +19,7 @@ from qiskit.circuit.library import (
     CXGate, CYGate, CZGate, CHGate,
     SwapGate, iSwapGate,
     CCXGate, CSGate, CSwapGate,
-    PhaseGate, CPhaseGate,
+    PhaseGate, CPhaseGate, Reset,
 )
 import re
 
@@ -241,6 +244,7 @@ def _make_gate(name: str, params: Optional[List] = None):
         "toffoli": CCXGate(),
         "cswap":   CSwapGate(),
         "fredkin": CSwapGate(),
+        "reset":   Reset(),
     }
 
     if name in _FIXED:
@@ -256,8 +260,8 @@ def _make_gate(name: str, params: Optional[List] = None):
         "rz":     RZGate(theta),
         "p":      PhaseGate(theta),
         "phase":  PhaseGate(theta),
-        "u1":     U1Gate(lam),
-        "u2":     U2Gate(phi, lam),
+        "u1":     U1Gate(theta),
+        "u2":     U2Gate(theta, phi),
         "u3":     U3Gate(theta, phi, lam),
         "u":      U3Gate(theta, phi, lam),
         "cp":     CPhaseGate(theta),
@@ -273,6 +277,138 @@ def _make_gate(name: str, params: Optional[List] = None):
         return _PARAMETRIC[name]
 
     return None
+
+
+@dataclass(frozen=True)
+class _Operation:
+    """One circuit instruction recovered from an HDH, in the HDH's own indices.
+
+    ``qubit_times`` holds, per qubit, the time of the state the operation
+    produces (for a measurement, of the state it measures). ``bit_times`` holds
+    the time of the classical state written by a measurement, or read by a
+    conditional gate.
+    """
+    name: str
+    qubits: Tuple[int, ...]
+    qubit_times: Tuple[int, ...]
+    bits: Tuple[int, ...] = ()
+    bit_times: Tuple[int, ...] = ()
+    conditional: bool = False
+    params: Optional[Tuple[float, ...]] = None
+
+    @property
+    def sort_key(self) -> tuple:
+        time = self.bit_times[0] if self.name == "measure" else min(self.qubit_times, default=0)
+        return (time, self.name, self.qubits, self.bits)
+
+    def accesses(self) -> List[Tuple[Tuple[str, int], float]]:
+        """The wires used, each with its position along that wire.
+
+        Reading a state (measuring it, or conditioning on a bit) comes after the
+        operation that produced it and before the next one, hence the half step.
+        """
+        reads_qubit = 0.5 if self.name == "measure" else 0
+        reads_bit = 0.5 if self.conditional else 0
+        return (
+            [(("q", q), t + reads_qubit) for q, t in zip(self.qubits, self.qubit_times)]
+            + [(("c", b), t + reads_bit) for b, t in zip(self.bits, self.bit_times)]
+        )
+
+
+def _ordered_operations(hdh: HDH) -> List[_Operation]:
+    """Recover the instructions of a circuit HDH in an order that can be executed.
+
+    Timesteps alone don't give that order: a measurement shares its timestep
+    with the next gate on the same qubit, and a conditional gate can end at a
+    different time on each of its qubits. Operations are therefore ordered along
+    every wire they touch.
+
+    Raises:
+        NotImplementedError: If a classical bit is reused in a way that leaves no
+            consistent order.
+    """
+    operations: Set[_Operation] = set()
+
+    for edge in hdh.hyperedges:
+        raw_name = hdh.gate_name.get(edge, "")
+
+        if raw_name == "measure":
+            by_time = sorted(edge, key=lambda n: (hdh.time_map.get(n, 0), n))
+            q_node = next((n for n in by_time if hdh.node_types.get(n) == "q"), None)
+            c_node = next((n for n in by_time if hdh.node_types.get(n) == "c"), None)
+            if q_node is None or c_node is None:
+                continue
+            q_idx, c_idx = _parse_qubit(q_node), _parse_cbit(c_node)
+            if q_idx is None or c_idx is None:
+                continue
+            operations.add(_Operation(
+                "measure", (q_idx,), (hdh.time_map[q_node],), (c_idx,), (hdh.time_map[c_node],),
+            ))
+            continue
+
+        # Stages 1 and 3 only carry wire continuity; stage 2 holds the real gate.
+        if raw_name.endswith("_stage1") or raw_name.endswith("_stage3"):
+            continue
+
+        # Classical edges of a conditional gate duplicate its quantum edge.
+        if hdh.hyperedge_types.get(edge, "q") == "c":
+            continue
+
+        args = hdh.edge_args.get(edge)
+        if args is None:
+            continue
+
+        # A gate contributes one edge per qubit wire; the set keeps one copy.
+        q_with_time, c_with_time, _ = args
+        conditional = hdh.hyperedge_realisation.get(edge) == "p" and bool(c_with_time)
+        params = hdh.gate_params.get(edge)
+        operations.add(_Operation(
+            name=raw_name[:-7] if raw_name.endswith("_stage2") else raw_name,
+            qubits=tuple(q for q, _ in q_with_time),
+            qubit_times=tuple(t for _, t in q_with_time),
+            # edge_args store the tick after the bit's value, not the value's own.
+            bits=tuple(c for c, _ in c_with_time) if conditional else (),
+            bit_times=tuple(t - 1 for _, t in c_with_time) if conditional else (),
+            conditional=conditional,
+            params=tuple(params) if params else None,
+        ))
+
+    ordered = sorted(operations, key=lambda op: op.sort_key)
+
+    # Each operation waits for the ones just before it on every wire it touches.
+    on_wire: Dict[Tuple[str, int], Dict[float, List[int]]] = defaultdict(lambda: defaultdict(list))
+    for i, op in enumerate(ordered):
+        for wire, position in op.accesses():
+            on_wire[wire][position].append(i)
+
+    followers: List[Set[int]] = [set() for _ in ordered]
+    waiting_for = [0] * len(ordered)
+    for positions in on_wire.values():
+        groups = [positions[p] for p in sorted(positions)]
+        for earlier, later in zip(groups, groups[1:]):
+            for i in earlier:
+                for j in later:
+                    if i != j and j not in followers[i]:
+                        followers[i].add(j)
+                        waiting_for[j] += 1
+
+    ready = [i for i, n in enumerate(waiting_for) if n == 0]
+    heapq.heapify(ready)
+    result: List[_Operation] = []
+    while ready:
+        i = heapq.heappop(ready)
+        result.append(ordered[i])
+        for j in followers[i]:
+            waiting_for[j] -= 1
+            if waiting_for[j] == 0:
+                heapq.heappush(ready, j)
+
+    if len(result) != len(ordered):
+        raise NotImplementedError(
+            "The HDH's operations have no consistent order, because a classical bit is "
+            "reused by measurements at overlapping times. Measure into separate bits."
+        )
+    return result
 
 
 def to_qiskit(hdh: HDH) -> QuantumCircuit:
@@ -313,68 +449,14 @@ def to_qiskit(hdh: HDH) -> QuantumCircuit:
 
     qc = QuantumCircuit(n_qubits, n_bits) if n_bits > 0 else QuantumCircuit(n_qubits)
 
-    records: List[tuple] = []
+    for op in _ordered_operations(hdh):
+        name, params = op.name, op.params
+        q_indices = [qubit_map[q] for q in op.qubits if q in qubit_map]
+        c_indices = [bit_map[c] for c in op.bits if c in bit_map]
+        sort_time = op.sort_key[0]
 
-    for edge in hdh.hyperedges:
-        raw_name  = hdh.gate_name.get(edge, "")
-        edge_type = hdh.hyperedge_types.get(edge, "q")
-
-        if raw_name == "measure":
-            q_nodes = sorted(
-                (n for n in edge if hdh.node_types.get(n) == "q"),
-                key=lambda n: hdh.time_map.get(n, 0),
-            )
-            c_nodes = sorted(
-                (n for n in edge if hdh.node_types.get(n) == "c"),
-                key=lambda n: hdh.time_map.get(n, 0),
-            )
-            if not q_nodes or not c_nodes:
-                continue
-            q_idx = _parse_qubit(q_nodes[0])
-            c_idx = _parse_cbit(c_nodes[0])
-            if q_idx is None or c_idx is None or q_idx not in qubit_map or c_idx not in bit_map:
-                continue
-            sort_time = hdh.time_map.get(c_nodes[0], 0)
-            records.append((sort_time, "measure", [qubit_map[q_idx]], [bit_map[c_idx]], False, None))
-            continue
-
-        # Stages 1 and 3 only carry wire continuity; stage 2 holds the real gate.
-        if raw_name.endswith("_stage1") or raw_name.endswith("_stage3"):
-            continue
-
-        # Classical edges of a conditional gate duplicate its quantum edge.
-        if edge_type == "c":
-            continue
-
-        args = hdh.edge_args.get(edge)
-        if args is None:
-            continue
-
-        q_with_time, c_with_time, _ = args
-        actual_name = raw_name[:-7] if raw_name.endswith("_stage2") else raw_name
-        q_indices   = [qubit_map[q] for q, _ in q_with_time if q in qubit_map]
-        c_indices   = [bit_map[c] for c, _ in c_with_time if c in bit_map]
-        sort_time   = min((t for _, t in q_with_time), default=0)
-        is_cond     = hdh.hyperedge_realisation.get(edge) == "p"
-
-        records.append((sort_time, actual_name, q_indices, c_indices, is_cond, hdh.gate_params.get(edge)))
-
-    records.sort(key=lambda r: r[0])
-
-    # A multi-qubit gate contributes one record per qubit wire; keep one.
-    seen: Set[tuple] = set()
-    unique_records: List[tuple] = []
-    for rec in records:
-        sort_time, name, q_indices, c_indices, is_cond, params = rec
-        dedup_key = (sort_time, name, tuple(q_indices))
-        if dedup_key not in seen:
-            seen.add(dedup_key)
-            unique_records.append(rec)
-
-    for sort_time, name, q_indices, c_indices, is_cond, params in unique_records:
         if name == "measure":
-            for qi, ci in zip(q_indices, c_indices):
-                qc.measure(qi, ci)
+            qc.measure(q_indices, c_indices)
             continue
 
         gate = _make_gate(name, params)
@@ -390,7 +472,7 @@ def to_qiskit(hdh: HDH) -> QuantumCircuit:
             print(f"[WARNING] Gate '{name}' expects {gate.num_qubits} qubits but got {len(q_indices)} - skipped.")
             continue
 
-        if is_cond and c_indices:
+        if op.conditional and c_indices:
             ctrl_bit = c_indices[0]
             if ctrl_bit >= n_bits:
                 print(f"[WARNING] Conditional gate '{name}' references out-of-range classical bit {ctrl_bit} - applied unconditionally.")

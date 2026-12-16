@@ -26,6 +26,7 @@ pennylane = {version = "^0.45", optional = true, python = ">=3.11,<3.14"}
 cirq = {version = "^1.7", optional = true, python = ">=3.11,<3.14"}
 amazon-braket-sdk = {version = "^1.125", optional = true, python = ">=3.11,<3.14"}
 metis = {version = "0.2a5", optional = true}
+qiskit-aer = {version = ">=0.17,<1.0", optional = true}
 
 [tool.poetry.extras]
 kahypar = ["kahypar"]
@@ -33,7 +34,8 @@ pennylane = ["pennylane"]
 cirq = ["cirq"]
 braket = ["amazon-braket-sdk"]
 metis = ["metis"]
-all = ["kahypar", "pennylane", "cirq", "amazon-braket-sdk", "metis"]
+aer = ["qiskit-aer"]
+all = ["kahypar", "pennylane", "cirq", "amazon-braket-sdk", "metis", "qiskit-aer"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0"
@@ -48,6 +50,7 @@ pennylane = {version = "^0.45", python = ">=3.11,<3.14"}
 cirq = {version = "^1.7", python = ">=3.11,<3.14"}
 amazon-braket-sdk = {version = "^1.125", python = ">=3.11,<3.14"}
 metis = "0.2a5"
+qiskit-aer = ">=0.17,<1.0"
 
 [tool.poetry.group.docs]
 optional = true
