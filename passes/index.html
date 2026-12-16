@@ -61,6 +61,10 @@
                 </li>
               </ul>
               <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../hamilton/">Distributed Hamiltonian Compilation</a>
+                </li>
+              </ul>
+              <ul>
                 <li class="toctree-l1"><a class="reference internal" href="../vis/">Visualizing HDHs</a>
                 </li>
               </ul>
@@ -71,7 +75,7 @@
         <ul>
     <li class="toctree-l3"><a class="reference internal" href="#default-cut-algorithm">Default cut algorithm</a>
         <ul>
-    <li class="toctree-l4"><a class="reference internal" href="#default-cut-algorithm_1">Default cut algorithm</a>
+    <li class="toctree-l4"><a class="reference internal" href="#the-three-phases">The three phases</a>
     </li>
         </ul>
     </li>
@@ -105,9 +109,15 @@
     </li>
     <li class="toctree-l2"><a class="reference internal" href="#cut-cost-evaluation">Cut Cost Evaluation</a>
         <ul>
-    <li class="toctree-l3"><a class="reference internal" href="#_total_cost_hdh">_total_cost_hdh</a>
+    <li class="toctree-l3"><a class="reference internal" href="#cost-and-weighted_cost">cost and weighted_cost</a>
     </li>
     <li class="toctree-l3"><a class="reference internal" href="#_cut_edges_unweighted">_cut_edges_unweighted</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#temporal-communication-schedule-traffic-metrics">Temporal Communication Schedule &amp; Traffic Metrics</a>
+        <ul>
+    <li class="toctree-l3"><a class="reference internal" href="#example">Example</a>
     </li>
         </ul>
     </li>
@@ -169,7 +179,7 @@
 * **No automatic sibling co-location:** temporal siblings of the same qubit are *not* forced into the same bin (teledata-style cuts are therefore possible).
 * **Temporal validity:** candidates are expanded through a time-respecting frontier (edges “activate” at the max time of their pins). -->
 
-<h4 id="default-cut-algorithm_1">Default cut algorithm</h4>
+<h4 id="the-three-phases">The three phases</h4>
 <p>The default capacity-aware HDH partitioning algorithm operates in three phases.</p>
 <p>Before describing them, one piece of accounting governs all three. Capacity is charged <strong>per (bin, qubit) pair</strong>, so a qubit whose timeline is split across bins occupies a slot in <em>each</em> of them. Splitting is therefore budgeted rather than free: of the <code>k × cap</code> available slots, one is reserved for every qubit not yet placed anywhere, and only the surplus may be spent on splits. At zero slack (<code>k × cap == n_qubits</code>) no splits are affordable and the algorithm degenerates to qubit-level assignment, which is the only feasible shape; slack is what buys the freedom to cut a qubit's timeline. This budget is what guarantees <code>compute_cut</code> returns a complete assignment whenever <code>k × cap ≥ n_qubits</code>.</p>
 <h5 id="phase-1-greedy-bin-filling-via-temporal-expansion">Phase 1: Greedy bin filling via temporal expansion</h5>
@@ -295,7 +305,7 @@ edges.</p>
 </ul>
 <h3 id="kahypar-hypergraph-partitioner">KaHyPar hypergraph partitioner</h3>
 <p><code>cut.py</code> also includes a KaHyPar-based partitioner, taken from the <a href="https://kahypar.org">KaHyPar library</a>.
-To versions are included (qubit and node based):</p>
+Two versions are included (qubit and node based):</p>
 <p><strong><code>kahypar_cutter</code></strong></p>
 <ul>
 <li>Vertices are <em>logical qubits</em>.</li>
@@ -308,18 +318,19 @@ To versions are included (qubit and node based):</p>
 <ul>
 <li>Vertices are <em>HDH nodes</em> (time-expanded).</li>
 <li>Balance is therefore in <strong>node count</strong>, not in unique logical qubits.</li>
-<li>As a result, it can produce partitions that look well-balanced to KaHyPar but <strong>do not respect logical-qubit capacity</strong> (this is kind-off not respected by the other version either, but this one is even egregious as it doesn't know if a node would require a new active qubit in use).</li>
+<li>As a result, it can produce partitions that look well-balanced to KaHyPar but <strong>do not respect logical-qubit capacity</strong> (this is kind of not respected by the other version either, but this one is even more egregious as it doesn't know if a node would require a new active qubit in use).</li>
 </ul>
 <hr />
 <h2 id="cut-cost-evaluation">Cut Cost Evaluation</h2>
-<p>The quality of a partition is determined by the number of cut hyperedges, that is, the number of hyperedges that span across multiple QPUs (bins). The library provides two functions to evaluate this cost given a partitioning:</p>
-<h3 id="_total_cost_hdh"><code>_total_cost_hdh</code></h3>
-<p>Calculates the total cost of a partition on an HDH graph. This function:</p>
+<p>The quality of a partition is determined by the number of cut hyperedges, that is, the number of hyperedges that span across multiple QPUs (bins). The library provides the following functions to evaluate this cost given a partitioning:</p>
+<h3 id="cost-and-weighted_cost"><code>cost</code> and <code>weighted_cost</code></h3>
+<p><code>cost(hdh, partitions)</code> calculates the cost of a partition on an HDH graph. This function:</p>
 <ul>
 <li>Iterates through all hyperedges in the HDH</li>
-<li>Counts a hyperedge as "cut" if its pins (nodes) are distributed across 2 or more bins</li>
-<li>Returns the sum of weights of all cut hyperedges (quantum hyperedges count as 10 and classic hyperedges count as 1 - you can modify these values in the source code but if you would like this to be adjustable please feel free to open an issue)</li>
+<li>Counts a hyperedge as "cut" if its pins (nodes) are distributed across 2 or more bins (nodes in no bin are ignored)</li>
+<li>Returns the cut counts separately, as <code>(quantum_cuts, classical_cuts)</code></li>
 </ul>
+<p><code>weighted_cost</code> combines that pair into a single number: quantum hyperedges count as 10 and classical hyperedges count as 1 (you can modify these values in the source code, but if you would like this to be adjustable please feel free to open an issue).</p>
 <h3 id="_cut_edges_unweighted"><code>_cut_edges_unweighted</code></h3>
 <p>Counts the number of edges that cross between different bins in a standard graph (used for evaluating telegate graph partitions). This function:</p>
 <ul>
@@ -329,6 +340,59 @@ To versions are included (qubit and node based):</p>
 </ul>
 <p><strong>Use case:</strong> This is specifically used by <code>metis_telegate</code> to evaluate the quality of qubit-graph partitions.</p>
 <hr />
+<h2 id="temporal-communication-schedule-traffic-metrics">Temporal Communication Schedule &amp; Traffic Metrics</h2>
+<p>Scalar cut counts measure <em>how many</em> cross-partition operations occur, but not <em>when</em> they happen, how many can execute concurrently, or whether the inter-device traffic pattern repeats across timesteps. The <code>hdh.passes.comm_schedule</code> module (re-exported from <code>hdh.passes</code>) extracts the temporal inter-partition communication schedule and summarizes its network-level demand profile:</p>
+<ul>
+<li><strong><code>communication_layers(hdh, partitions, *, quantum_only=True)</code></strong>: maps each timestep to the sorted list of cross-partition pairs <code>(u, v)</code> (<code>u &lt; v</code>) induced by cut hyperedges (assigning each cut hyperedge to the maximum timestep of its incident nodes, matching <code>parallelism()</code>). Cut hyperedges touching <span class="arithmatex">\(k &gt; 2\)</span> partitions are decomposed into a star of <span class="arithmatex">\(k - 1\)</span> pairs anchored at the lowest-index touched partition. Accepts both <strong>node-level partitions</strong> (from <code>compute_cut</code> / <code>kahypar_cutter</code>) and <strong>wire-level bins</strong> (from <code>metis_telegate</code>).</li>
+<li><strong><code>pack_matching_rounds(pairs)</code></strong>: greedily edge-colors a timestep's cross-partition pairs into vertex-disjoint matching rounds (<code>list[tuple[tuple[int, int], ...]]</code>), where every pair in a round involves distinct endpoint partitions and can execute concurrently without endpoint contention.</li>
+<li><strong><code>communication_metrics(hdh, partitions, *, quantum_only=True, round_capacity=None)</code></strong>: returns a dictionary summarizing:</li>
+<li><code>total_cut_pairs</code> — total pairwise cross-partition demands across all timesteps,</li>
+<li><code>active_layers</code> — number of timesteps with at least one cut hyperedge,</li>
+<li><code>matching_rounds</code> — total vertex-disjoint matching rounds (communication depth),</li>
+<li><code>max_concurrent_pairs</code> / <code>avg_concurrent_pairs</code> — peak and average concurrent inter-partition pairs per round,</li>
+<li><code>unique_matchings</code> / <code>matching_reuse_ratio</code> — how many distinct matching patterns appear and how often they repeat (<code>0.0</code> when every round is unique, approaching <code>1.0</code> for static/repeating traffic),</li>
+<li><code>pair_demand</code> — total demand count per <code>(u, v)</code> partition pair,</li>
+<li><code>rounds_at_capacity</code> <em>(when <code>round_capacity</code> is given)</em> — total resource rounds required if each network/switch round serves at most <code>round_capacity</code> simultaneous pairs.</li>
+</ul>
+<h3 id="example">Example</h3>
+<pre><code class="language-python">from hdh.models.circuit import Circuit
+from hdh.passes import (
+    communication_layers,
+    communication_metrics,
+    compute_cut,
+    pack_matching_rounds,
+)
+from hdh.passes.cut import metis_telegate
+
+c = Circuit()
+# Layer 1: three disjoint two-qubit gates
+c.add_instruction(&quot;cx&quot;, [0, 1])
+c.add_instruction(&quot;cx&quot;, [2, 3])
+c.add_instruction(&quot;cx&quot;, [4, 5])
+# Layer 2: shifted disjoint layer
+c.add_instruction(&quot;cx&quot;, [1, 2])
+c.add_instruction(&quot;cx&quot;, [3, 4])
+c.add_instruction(&quot;cx&quot;, [5, 0])
+
+hdh = c.build_hdh()
+
+# Works with node-level partitions (compute_cut / kahypar_cutter)
+partitions, _ = compute_cut(hdh, 3, 2)
+layers = communication_layers(hdh, partitions)
+for t, pairs in layers.items():
+    print(f&quot;t={t}: {pack_matching_rounds(pairs)}&quot;)
+
+# Or wire-level bins (metis_telegate), with optional per-round capacity bound
+wire_bins, _, _, _ = metis_telegate(hdh, 3, 2)
+metrics = communication_metrics(hdh, wire_bins, round_capacity=2)
+print(
+    metrics[&quot;matching_rounds&quot;],
+    metrics[&quot;max_concurrent_pairs&quot;],
+    metrics[&quot;unique_matchings&quot;],
+    metrics[&quot;rounds_at_capacity&quot;],
+)
+</code></pre>
+<hr />
 <h2 id="helper-functions-and-internal-components">Helper Functions and Internal Components</h2>
 <p>The <code>cut.py</code> file contains helper utilities for the partitioners (note that some older helpers/classes remain in the file as legacy code paths).</p>
 <h3 id="temporal-incidence-frontier-utilities-greedy-partitioner">Temporal incidence + frontier utilities (greedy partitioner)</h3>
@@ -337,7 +401,7 @@ To versions are included (qubit and node based):</p>
 <li><code>_push_next_valid_neighbors</code>: expands a node into the min-heap frontier, pushing only temporally valid neighbour candidates. </li>
 <li><code>_select_best_from_frontier_with_rejected</code>: takes the earliest <code>beam_k</code> frontier items (skipping rejected), evaluates delta cost, and returns the best candidate. </li>
 <li><code>_compute_delta_cost_simple</code>: delta in (unweighted) cut-hyperedge count if a node is added to a specific bin. </li>
-<li><code>_extract_qubit_id</code>: parses <code>q{idx}_t{t}</code> to extract the logical qubit index for capacity accounting. </li>
+<li><code>_qubit_of</code>: returns the quantum wire a node is a state of (read from the HDH's <code>wire_of</code>, not parsed from the node ID), for capacity accounting. </li>
 </ul>
 <h3 id="metis-utilities">METIS utilities</h3>
 <ul>
@@ -392,6 +456,7 @@ To versions are included (qubit and node based):</p>
     <script>var base_url = "..";</script>
     <script src="../js/theme_extra.js"></script>
     <script src="../js/theme.js"></script>
+      <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
       <script src="../search/main.js"></script>
     <script>
         jQuery(function () {

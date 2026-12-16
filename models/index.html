@@ -77,6 +77,10 @@
                 </li>
               </ul>
               <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../hamilton/">Distributed Hamiltonian Compilation</a>
+                </li>
+              </ul>
+              <ul>
                 <li class="toctree-l1"><a class="reference internal" href="../vis/">Visualizing HDHs</a>
                 </li>
               </ul>
@@ -308,7 +312,7 @@ a collection of "colored" cells on a grid of specified shape that evolves throug
 In QCAs evolution ensure that information propagates only within a bounded neighborhood per time step, enforcing causality and making QCAs suitable for modeling distributed quantum dynamics.
 Similarly to quantum walks, their dynamics can be reduced to two core operations:</p>
 <ul>
-<li>Unitary updates: local reversible transformations that map a neighborhood $A$ to output cells $B$, preserving causality and unitarity,</li>
+<li>Unitary updates: local reversible transformations that map a neighborhood <span class="arithmatex">\(A\)</span> to output cells <span class="arithmatex">\(B\)</span>, preserving causality and unitarity,</li>
 <li>Swap or shift layers: structural steps to rearrange or relabel cell contents for staggered updates.</li>
 </ul>
 <p>You can think of QCA operation evolution as a slow conquer of a substrate lattice:<img alt="qca" src="../img/qcasqaureswithtime.png" width="300" /></p>
@@ -406,6 +410,31 @@ qc_reconstructed = to_qiskit(hdh)
 print(qc_reconstructed.draw())
 </code></pre>
 <p>Gate parameters (angles for <code>rx</code>, <code>ry</code>, <code>rz</code> etc.) are stored on the HDH by <code>from_qiskit</code> and restored by <code>to_qiskit</code>. An HDH built by hand without parameters reconstructs them as 0.</p>
+<h3 id="hamiltonians-hamiltonmodel-hdhhamilton">Hamiltonians (<code>HamiltonModel</code> &amp; <code>hdh.hamilton</code>)</h3>
+<p>Continuous-time Hamiltonian simulation <span class="arithmatex">\(U(t) = e^{-2\pi i H t}\)</span> can be represented directly at the symbolic Pauli-Hamiltonian level using <code>HamiltonModel</code> (<code>hdh.models.hamilton</code>) and the certified distributed compiler in <code>hdh.hamilton</code>. Rather than lowering to CNOT ladders before partitioning, each <span class="arithmatex">\(k\)</span>-local Pauli term or compressed cross-cut block becomes a compact hyperedge carrying exact TeleGate Bell-pair weights (<code>EdgeRole.TELEGATE</code>) or quasiprobabilistically cut local-operation correlations (<code>Realisation.PREDICTED</code>):</p>
+<pre><code class="language-python">from hdh.hamilton import (
+    Dyadic,
+    HamiltonProc,
+    compile_hamilton_dqc,
+    compute_exact_hybrid_pareto,
+    emit_distributed_trotter_step,
+    emit_mbqc_trotter_step,
+)
+from hdh.models.hamilton import HamiltonModel, partition_to_hdh_sets
+from hdh.passes.cut import cost
+
+proc = HamiltonProc.from_pauli_list([(&quot;XXII&quot;, 0.25), (&quot;IIZZ&quot;, 0.125), (&quot;IXXI&quot;, 0.25), (&quot;ZIIZ&quot;, 0.01)])
+plan = compile_hamilton_dqc(proc, capacities=(2, 2))
+alloc = compute_exact_hybrid_pareto(plan).best_for_budget(max_gamma_sq=100.0)
+
+graph = HamiltonModel.from_hybrid_plan(plan, alloc).build_hdh()
+q_ebits, n_cut_blocks = cost(graph, partition_to_hdh_sets(graph, plan.partition))
+
+qiskit_out = emit_distributed_trotter_step(plan, level=2, allocation=alloc)
+mbqc_out = emit_mbqc_trotter_step(plan, allocation=alloc)
+</code></pre>
+<p>For the full usage guide, architecture diagram, and state-of-the-art benchmarks against <code>Paulihedral+AutoComm</code>, <code>QBX</code>, <code>qiskit-addon-cutting</code>, and circuit-level <code>HDH</code>, see <a href="../hamilton/">Distributed Hamiltonian Compilation</a>.</p>
+<hr />
 <h1 id="make-your-own-instruction-set">Make your own instruction set</h1>
 <p>Beyond the given models and converters, you can also make your own model class by defining the desired HDH motif construction.
 A good rule of thumb is to consider inputs and outputs of operations as nodes and the operations themselves as hyperedges.</p>
@@ -433,7 +462,7 @@ To check a new model against the same invariants as the built-in ones, add it to
           </div><footer>
     <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
         <a href="../why/" class="btn btn-neutral float-left" title="Why HDHs?"><span class="icon icon-circle-arrow-left"></span> Previous</a>
-        <a href="../vis/" class="btn btn-neutral float-right" title="Visualizing HDHs">Next <span class="icon icon-circle-arrow-right"></span></a>
+        <a href="../hamilton/" class="btn btn-neutral float-right" title="Distributed Hamiltonian Compilation">Next <span class="icon icon-circle-arrow-right"></span></a>
     </div>
 
   <hr/>
@@ -459,7 +488,7 @@ To check a new model against the same invariants as the built-in ones, add it to
       <span><a href="../why/" style="color: #fcfcfc">&laquo; Previous</a></span>
     
     
-      <span><a href="../vis/" style="color: #fcfcfc">Next &raquo;</a></span>
+      <span><a href="../hamilton/" style="color: #fcfcfc">Next &raquo;</a></span>
     
   </span>
 </div>
@@ -467,6 +496,7 @@ To check a new model against the same invariants as the built-in ones, add it to
     <script>var base_url = "..";</script>
     <script src="../js/theme_extra.js"></script>
     <script src="../js/theme.js"></script>
+      <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
       <script src="../search/main.js"></script>
     <script>
         jQuery(function () {
