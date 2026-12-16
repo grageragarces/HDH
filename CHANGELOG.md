@@ -12,8 +12,8 @@
 
 ### Documentation
 
-- `docs/hamilton.md` is rewritten as a plain-language guide with a worked
-  example. The methods and benchmarks moved to `docs/hamilton_details.md`.
+- `docs/hamilton.md` now starts with a plain-language guide and a worked example,
+  followed by the methods and benchmarks.
 
 ## 1.2.0
 
