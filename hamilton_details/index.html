@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Hamiltonian Compilation: details and benchmarks - HDH</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+        <link href="../assets/_mkdocstrings.css" rel="stylesheet" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Hamiltonian Compilation: details and benchmarks";
+        var mkdocs_page_input_path = "hamilton_details.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> HDH
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Home</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../intro/">An introduction to DQC</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../hdh/">A brief introduction to HDHs</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../why/">Why HDHs?</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../models/">Quantum Computational Model mappings to HDHs</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../hamilton/">Distributed Hamiltonian Compilation</a>
+                </li>
+              </ul>
+              <ul class="current">
+                <li class="toctree-l1 current"><a class="reference internal current" href="#">Hamiltonian Compilation: details and benchmarks</a>
+    <ul class="current">
+    <li class="toctree-l2"><a class="reference internal" href="#methods">Methods</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#compiler-options-and-other-backends">Compiler Options and Other Backends</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#benchmarks-against-state-of-the-art-baselines">Benchmarks Against State-of-the-Art Baselines</a>
+        <ul>
+    <li class="toctree-l3"><a class="reference internal" href="#1-beating-paulihedralautocomm-on-total-bell-pairs-to-physical-accuracy-e_mathrmtotvarepsilon">1. Beating Paulihedral+AutoComm on Total Bell Pairs to Physical Accuracy \(E_{\mathrm{tot}}(\varepsilon)\)</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#2-beating-both-pure-entanglement-and-official-qiskit-addon-cutting-on-noisy-links">2. Beating Both Pure Entanglement and Official qiskit-addon-cutting on Noisy Links</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#3-beating-2-local-qbx-circuit-level-hdh-and-external-pyscf-2150-16q20q-workloads">3. Beating 2-Local QBX, Circuit-Level HDH, and External PySCF 2.15.0 16q–20q Workloads</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#4-deep-m-adaptive-rus-noisy-photonic-link-crossover">4. Deep-\(m\) Adaptive RUS &amp; Noisy Photonic Link Crossover</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#5-joint-locc-dynamic-teledata-32q100q-double-factorization-photonic-latency-40q-block-mps">5. Joint LOCC, Dynamic TeleData, 32q–100q Double Factorization, Photonic Latency, &amp; 40q Block-MPS</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#6-parametric-distributed-ansatze-qaoa-uccsd-cut-aware-adapt-vqe">6. Parametric Distributed Ansätze (QAOA, UCCSD, &amp; Cut-Aware ADAPT-VQE)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#scope-and-honest-limitations">Scope and Honest Limitations</a>
+    </li>
+    </ul>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../vis/">Visualizing HDHs</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../passes/">Partitioning HDHs for distribution</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../api/">API Reference</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../literature/">Related publications and information</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">HDH</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+      <li class="breadcrumb-item active">Hamiltonian Compilation: details and benchmarks</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="hamiltonian-compilation-technical-details-and-benchmarks">Hamiltonian Compilation: Technical Details and Benchmarks</h1>
+<p>This page is for readers who already know Hamiltonian simulation and circuit cutting. It covers the methods behind <code>hdh.hamilton</code> and its benchmark results. For an introduction and a worked example, start with <a href="../hamilton/">Distributed Hamiltonian Compilation</a>.</p>
+<hr />
+<h2 id="methods">Methods</h2>
+<p><code>HDH</code> supports compiling continuous-time Hamiltonian simulation workloads <span class="arithmatex">\(U(t) = e^{-2\pi i H t}\)</span> directly at the symbolic Pauli-Hamiltonian level — <strong>before Trotterization freezes the circuit into CNOT ladders</strong>.</p>
+<p>Lifting compilation above Trotterization via <code>hdh.models.hamilton.HamiltonModel</code> and <code>hdh.hamilton</code> unlocks:</p>
+<ul>
+<li><strong>Symbolic certification (Theorem 32):</strong> Every rewrite, block compression, and schedule reordering is verified equivalent to the input Hamiltonian in <span class="arithmatex">\(O(L)\)</span> stabilizer-tableau time (up to 64 qubits / 8 QPUs in ~322 ms) without ever constructing <span class="arithmatex">\(2^N \times 2^N\)</span> matrices.</li>
+<li><strong>Accuracy-to-ebit optimization (<span class="arithmatex">\(E_{\mathrm{tot}}(\varepsilon)\)</span>):</strong> Matrix-free 1st- and 2nd-order Coherent <span class="arithmatex">\(X\)</span>-Mask Fréchet BCH scheduling (<span class="arithmatex">\(r = 0.991\text{–}0.999\)</span>) paired with automatic symbolic multi-rate local sub-stepping (<span class="arithmatex">\(\Delta^*\)</span>) reduces Trotter error at <strong>zero extra Bell pairs</strong>.</li>
+<li><strong>Exact hybrid quantum + classical allocation:</strong> An exact <span class="arithmatex">\(O(R \cdot E_{\mathrm{tot}})\)</span> 0-1 Knapsack solver mixes Cat-entangler TeleGates (<code>EdgeRole.TELEGATE</code>) on strong cross-cut blocks with <span class="arithmatex">\(m\)</span>-independent <span class="arithmatex">\(q\)</span>-party local-operations (LO) Pauli cutting (<code>Realisation.PREDICTED</code>) on weak blocks — natively understood by <code>hdh.passes.cut.cost</code>.</li>
+<li><strong>Multi-backend verified lowering:</strong> Emits executable <strong>Qiskit / OpenQASM 3</strong> distributed circuits (verified to <span class="arithmatex">\(&lt; 6\times 10^{-14}\)</span> L2 error), native <strong><code>hdh.models.mbqc.MBQC</code></strong> graph-state patterns (1 cross-QPU <code>CZ</code> edge per Cat-burst, 16-branch proof <span class="arithmatex">\(9.5\times 10^{-17}\)</span>), and certified <strong><span class="arithmatex">\(\Pi_k^{\mathrm{meas}}\)</span> Adaptive RUS</strong> schedules.</li>
+</ul>
+<p><img alt="Certified Hybrid Hamiltonian Compilation Pipeline inside HDH" src="../img/hamilton/fig0_architecture_pipeline.svg" /></p>
+<blockquote>
+<p><strong>Scope of the hybrid lowering:</strong> with an <code>allocation</code>, the Qiskit and MBQC emitters omit the cut blocks. The quasiprobability circuits that replace them are costed and simulated (<code>simulate_noisy_hybrid_schedule</code>), but not emitted. The exactness checks above apply to the pure-entanglement circuits.</p>
+</blockquote>
+<hr />
+<h2 id="compiler-options-and-other-backends">Compiler Options and Other Backends</h2>
+<pre><code class="language-python">from hdh.hamilton import (
+    HamiltonProc,
+    compile_hamilton_dqc,
+    compute_exact_hybrid_pareto,
+    emit_distributed_trotter_step,
+    emit_mbqc_trotter_step,
+    evaluate_noisy_rus_crossover,
+    evaluate_plan_rus_vs_cat_vs_hybrid,
+    mbqc_wire_partitions_for_hdh,
+    verify_emitted_trotter_step_unitary,
+)
+from hdh.passes.cut import cost
+from qiskit import qasm3
+
+proc = HamiltonProc.from_pauli_list([
+    (&quot;XXII&quot;, 0.50), (&quot;YYII&quot;, 0.50), (&quot;IIXX&quot;, 0.50), (&quot;IIZZ&quot;, 0.50),
+    (&quot;IXXI&quot;, 0.25), (&quot;IYYI&quot;, 0.25),    # strong cross-QPU bond: a 2-ebit KAK Bell-merged block
+    (&quot;ZIIZ&quot;, 0.015), (&quot;YIIY&quot;, 0.010),  # weak cross-QPU couplings: candidates for LO cutting
+])
+
+# bch_order=1 targets 1st-order Lie-Trotter; bch_order=2 targets 2nd-order symmetric Strang
+plan = compile_hamilton_dqc(proc, capacities=(2, 2), optimize_bch=True, bch_order=2)
+assert plan.certified_equiv  # Theorem 32 symbolic equivalence check
+print(&quot;Multi-rate Delta* (O1, O2):&quot;, plan.multirate_o1[&quot;delta_star&quot;], plan.multirate_o2[&quot;delta_star&quot;])
+
+# level=None gives a frontier valid uniformly for all halving depths m &gt;= 0
+alloc = compute_exact_hybrid_pareto(plan, level=None).best_for_budget(max_gamma_sq=100.0)
+
+# A. Qiskit / OpenQASM 3 (Bell ancillas + if_test feed-forward; cut blocks omitted)
+em_qiskit = emit_distributed_trotter_step(plan, level=2, allocation=alloc, dynamic_feedforward=True)
+qasm_str = qasm3.dumps(em_qiskit.circuit)
+assert em_qiskit.bell_pairs_consumed == alloc.remaining_cat_ebits
+
+# Unitary exactness of the pure-entanglement circuit, with ancillas disentangled
+assert verify_emitted_trotter_step_unitary(plan, level=2)[&quot;state_l2_error&quot;] &lt; 1e-12
+
+# B. Native hdh.models.mbqc.MBQC phase-gadget graph state (strictly 1 cross-QPU CZ per Cat-burst)
+em_mbqc = emit_mbqc_trotter_step(plan, allocation=alloc)
+mbqc_hdh = em_mbqc.mbqc.build_hdh()
+q_cz, _ = cost(mbqc_hdh, mbqc_wire_partitions_for_hdh(mbqc_hdh, em_mbqc, plan.partition.n_qpus))
+assert q_cz == em_mbqc.cross_qpu_cz_edges == alloc.remaining_cat_ebits
+
+# C. Certified Pi_k^meas Adaptive RUS vs. Fixed-Cat scaling &amp; noisy-link hardware crossover
+rus_sweep = evaluate_plan_rus_vs_cat_vs_hybrid(plan, levels=(0, 2, 4, 6, 8), max_gamma_sq=100.0)
+noisy_cross = evaluate_noisy_rus_crossover(plan, fidelities=(0.99, 0.995, 0.999), levels=(0, 2, 4, 6, 8))
+</code></pre>
+<p>The compiler normalizes the Hamiltonian (canceling opposite cross-cut terms), partitions qubits under hard QPU capacities, compresses cross-cut blocks (KAK Bell bonds, <span class="arithmatex">\(\mathbb{F}_2\)</span> symplectic commuting cliques, and <span class="arithmatex">\(k\)</span>-local Cat-bursts), optimizes the block order, and selects the multi-rate local sub-stepping depth <span class="arithmatex">\(\Delta^*\)</span>.</p>
+<hr />
+<h2 id="benchmarks-against-state-of-the-art-baselines">Benchmarks Against State-of-the-Art Baselines</h2>
+<p>All benchmarks below were evaluated on ab-initio STO-3G molecules (audited to <span class="arithmatex">\(&lt;3.5\times 10^{-7}\text{ Ha}\)</span> against <code>PySCF 2.15.0</code>), external <code>PySCF 2.15.0</code> beyond-STO-3G 16q–20q active spaces, and 16q–64q lattice models. Every compiled plan passes Theorem 32 certification and matches live <code>hdh.passes.cut.cost</code> and emitted Qiskit / MBQC circuit counts to the exact Bell pair or <code>CZ</code> edge.</p>
+<h3 id="1-beating-paulihedralautocomm-on-total-bell-pairs-to-physical-accuracy-e_mathrmtotvarepsilon">1. Beating <code>Paulihedral+AutoComm</code> on Total Bell Pairs to Physical Accuracy <span class="arithmatex">\(E_{\mathrm{tot}}(\varepsilon)\)</span></h3>
+<p>Optimizing raw ebits per step hides Trotter accuracy losses (naive localized <code>PH+AC</code> degrades 1st-order error by <span class="arithmatex">\(1.6\text{–}1.9\times\)</span>). Measured by <strong>total verified Bell pairs <span class="arithmatex">\(E_{\mathrm{tot}} = E_{\mathrm{prep}} + E_{\mathrm{Trotter}}\)</span> to hit fixed exact <code>expm</code> accuracy <span class="arithmatex">\(\varepsilon\)</span></strong>, <code>HDH</code> beats median and best-of-10 <code>PH+AC</code> decisively even with <strong>zero cutting</strong>, and achieves up to <strong><span class="arithmatex">\(9.8\times\)</span> fewer Bell pairs</strong> with hybrid allocation:</p>
+<table>
+<thead>
+<tr>
+<th>Benchmark</th>
+<th>Auto (<span class="arithmatex">\(\Delta^*_{O1},\Delta^*_{O2}\)</span>)</th>
+<th>O1 Gain vs. PH+AC (med / best)</th>
+<th>O2 Gain vs. PH+AC (med / best)</th>
+<th><span class="arithmatex">\(E_{\mathrm{tot}}\)</span> (<span class="arithmatex">\(\varepsilon \le 0.01\)</span>, O2)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_4\)</span> 8q Löwdin (<span class="arithmatex">\(t=1/4\)</span>, exact <code>expm</code>)</td>
+<td>(1, 1)</td>
+<td><strong>2.65× / 2.06×</strong></td>
+<td><strong>4.62× / 4.05×</strong></td>
+<td><strong>136</strong> vs. 264 (0 cut)</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_4\)</span> 8q CutOpt (<span class="arithmatex">\(t=1/4\)</span>, exact <code>expm</code>)</td>
+<td>(1, 2)</td>
+<td><strong>2.49× / 2.15×</strong></td>
+<td><strong>3.91× / 3.40×</strong></td>
+<td><strong>100</strong> (0 cut) / <strong>36</strong> (Hybrid, <strong>9.8× vs. Can</strong>)</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_4\)</span> 8q Canonical (<code>bch_order=2</code>, <span class="arithmatex">\(\Delta^*=0\)</span>)</td>
+<td>(0, 0)</td>
+<td>—</td>
+<td><strong>1.89× / 1.60×</strong></td>
+<td>Same ebits (<code>0.0257 → 0.0110</code>)</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_6\)</span> 12q Löwdin (3 QPU, exact statevector)</td>
+<td>(1, 1)</td>
+<td><strong>2.98× / 2.78×</strong></td>
+<td><strong>5.11× / 4.71×</strong></td>
+<td>0 extra ebits</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{LiH}\)</span> 12q CutOpt (exact statevector)</td>
+<td>(4, 3)</td>
+<td><strong>5.60× / 4.33×</strong></td>
+<td><strong>10.64× / 10.03×</strong></td>
+<td>0 extra ebits</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{BeH}_2\)</span> 14q Löwdin (exact statevector)</td>
+<td>(3, 2)</td>
+<td><strong>3.52× / 3.18×</strong></td>
+<td><strong>8.91× / 7.69×</strong></td>
+<td>0 extra ebits</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_2\mathrm{O}\)</span> 14q Löwdin (exact statevector)</td>
+<td>(4, 3)</td>
+<td><strong>5.20× / 4.67×</strong></td>
+<td><strong>10.72× / 9.87×</strong></td>
+<td>0 extra ebits</td>
+</tr>
+</tbody>
+</table>
+<p><img alt="Exact Trotter error vs total verified Bell pairs on H4" src="../img/hamilton/fig7_ebits_to_accuracy.svg" /></p>
+<h3 id="2-beating-both-pure-entanglement-and-official-qiskit-addon-cutting-on-noisy-links">2. Beating Both Pure Entanglement and Official <code>qiskit-addon-cutting</code> on Noisy Links</h3>
+<p>On ab-initio 8q <span class="arithmatex">\(\mathrm{H}_4\)</span> (Löwdin, <span class="arithmatex">\(t=1/4\)</span>, exact <span class="arithmatex">\(256\times 256\)</span> density-matrix simulation at <span class="arithmatex">\(N=10^5\)</span> shots):</p>
+<ul>
+<li><strong>Pure entanglement (<span class="arithmatex">\(e=32\)</span>/step):</strong> Collapses to state fidelity <strong><code>0.2178</code></strong> at <span class="arithmatex">\(F=0.99, m=2\)</span> (128 noisy Bell pairs).</li>
+<li><strong>Pure circuit cutting (official <code>qiskit-addon-cutting 0.10.1</code>):</strong> Cutting all 232 cross-QPU <code>CX</code> gates/step incurs <span class="arithmatex">\(\Gamma^2 = 10^{221.4}\)</span> at <span class="arithmatex">\(m=0\)</span> and <strong><span class="arithmatex">\(10^{885.5}\)</span></strong> at <span class="arithmatex">\(m=2\)</span> (even optimal Hamiltonian cutting requires <span class="arithmatex">\(\Gamma^2 \approx 2.9\times 10^9\)</span>).</li>
+<li><strong><code>HDH</code> Exact Knapsack Hybrid:</strong> Holds <span class="arithmatex">\(\Gamma^2 \le 100\)</span> uniformly for all <span class="arithmatex">\(m \ge 0\)</span> (<code>32 → 12</code> ebits/step at <span class="arithmatex">\(t=1/4\)</span>) and at the noisy-optimal point (<span class="arithmatex">\(e=8\)</span>) lifts 8q <span class="arithmatex">\(\mathrm{H}_4\)</span> state fidelity by <strong><code>+40.2 to +44.8</code> percentage points</strong> (<code>0.2178 → 0.6659</code>, <strong><code>2.21×</code> lower fidelity RMSE</strong>, <strong><code>1.45×</code> lower energy RMSE</strong>).</li>
+</ul>
+<p><img alt="Hybrid Knapsack ablation and 8q exact noisy validation" src="../img/hamilton/fig5_localized_hybrid_pareto.svg" /></p>
+<h3 id="3-beating-2-local-qbx-circuit-level-hdh-and-external-pyscf-2150-16q20q-workloads">3. Beating 2-Local <code>QBX</code>, Circuit-Level <code>HDH</code>, and External <code>PySCF 2.15.0</code> 16q–20q Workloads</h3>
+<p>Because <code>89–94%</code> of cross-cut molecular Pauli terms exceed 2-local, 2-local <code>QBX</code> falls back to CNOT ladders, whereas <code>HamiltonModel</code> shrinks live <code>HDH</code> hypergraphs by <strong><code>23–125×</code></strong> and lowers cut cost by <strong><code>66–94%</code></strong> relative to circuit-level <code>hdh.Circuit</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Workload (<span class="arithmatex">\(K \times C\)</span>)</th>
+<th>Basis / Source</th>
+<th>Can <code>QBX</code> (2-local)</th>
+<th>Can <code>HDH</code> (Pure)</th>
+<th><code>CutOpt</code> Hybrid (<span class="arithmatex">\(\Gamma^2 \le 100\)</span>)</th>
+<th>Reduction vs. <code>QBX</code></th>
+<th><span class="arithmatex">\(E_{\mathrm{prep}}\)</span></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_4\)</span> (8q, <span class="arithmatex">\(2\times 4\)</span>)</td>
+<td>STO-3G</td>
+<td>284</td>
+<td>44</td>
+<td><strong>11</strong></td>
+<td><strong>−96.1%</strong></td>
+<td>8</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_6\)</span> (12q, <span class="arithmatex">\(3\times 4\)</span>)</td>
+<td>STO-3G</td>
+<td>2436</td>
+<td>1012</td>
+<td><strong>31</strong></td>
+<td><strong>−98.7%</strong></td>
+<td>20</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{LiH}\)</span> (12q, <span class="arithmatex">\(2\times 6\)</span>)</td>
+<td>STO-3G</td>
+<td>718</td>
+<td>34</td>
+<td><strong>16</strong></td>
+<td><strong>−97.8%</strong></td>
+<td>8</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_2\mathrm{O}\)</span> (14q, <span class="arithmatex">\(2\times 7\)</span>)</td>
+<td>STO-3G</td>
+<td>1527</td>
+<td>73</td>
+<td><strong>42</strong></td>
+<td><strong>−97.2%</strong></td>
+<td>14</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_4\)</span> (16q, <span class="arithmatex">\(2\times 8\)</span>)</td>
+<td><strong><code>PySCF</code> 6-31G</strong></td>
+<td>2776</td>
+<td>128</td>
+<td><strong>24</strong></td>
+<td><strong>−99.1%</strong></td>
+<td>8</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{H}_8\)</span> (16q, <span class="arithmatex">\(4\times 4\)</span>)</td>
+<td><code>PySCF</code> STO-3G</td>
+<td>8272</td>
+<td>3796</td>
+<td><strong>73</strong></td>
+<td><strong>−99.1%</strong></td>
+<td>40</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{LiH}\)</span> AS (16q, <span class="arithmatex">\(2\times 8\)</span>)</td>
+<td><strong><code>PySCF</code> 6-31G</strong></td>
+<td>456</td>
+<td>44</td>
+<td><strong>24</strong></td>
+<td><strong>−94.7%</strong></td>
+<td>4</td>
+</tr>
+<tr>
+<td><span class="arithmatex">\(\mathrm{N}_2\)</span> (20q, <span class="arithmatex">\(2\times 10\)</span>)</td>
+<td><code>PySCF</code> STO-3G</td>
+<td>1850</td>
+<td>124</td>
+<td><strong>36</strong></td>
+<td><strong>−98.1%</strong></td>
+<td>20</td>
+</tr>
+</tbody>
+</table>
+<p><img alt="Comparison vs QBX and circuit-level HDH" src="../img/hamilton/fig2_ebits_and_hdh_comparison.svg" /></p>
+<h3 id="4-deep-m-adaptive-rus-noisy-photonic-link-crossover">4. Deep-<span class="arithmatex">\(m\)</span> Adaptive RUS &amp; Noisy Photonic Link Crossover</h3>
+<p>At deep halving depth <span class="arithmatex">\(m=8\)</span> (<span class="arithmatex">\(256\)</span> steps), certified <span class="arithmatex">\(\Pi_k^{\mathrm{meas}}\)</span> Adaptive RUS reduces ideal expected ebits by <strong><code>28.7–108.2×</code></strong> vs. Fixed-Cat (<code>13,824 → 127.8</code> on 12q <span class="arithmatex">\(\mathrm{H}_6\)</span>). Under noisy photonic links, <strong>native weak-entanglement links</strong> (error <span class="arithmatex">\(\propto H_2(\sin^2\alpha)\)</span>) overtake Hybrid-Cat at <span class="arithmatex">\(m^* = 2\text{–}3\)</span> (retaining <strong><code>11.9×</code> higher survival</strong> on 12q <span class="arithmatex">\(\mathrm{H}_6\)</span> at <span class="arithmatex">\(m=6, F=0.999\)</span>: <code>0.845 vs 0.071</code>), whereas naively consuming full noisy Bell pairs per RUS attempt (<strong>Bell-converted RUS</strong>) performs strictly worse than Hybrid-Cat at every <span class="arithmatex">\(m\)</span>:</p>
+<p><img alt="PySCF 16q-20q validation and noisy RUS hardware crossover" src="../img/hamilton/fig9_reviewer_hardening.svg" /></p>
+<h3 id="5-joint-locc-dynamic-teledata-32q100q-double-factorization-photonic-latency-40q-block-mps">5. Joint LOCC, Dynamic <code>TeleData</code>, 32q–100q Double Factorization, Photonic Latency, &amp; 40q Block-MPS</h3>
+<p><code>hdh.hamilton</code> also provides modular passes for large active spaces, dynamic qubit migration, photonic link wall-clock latency, beyond-statevector verification, and parametric variational ansätze:</p>
+<ul>
+<li><strong>Joint Multi-Gate LOCC Cutting:</strong> Pass <code>cutting_mode="joint_locc_global"</code> to <code>compute_exact_hybrid_pareto</code> to halve the asymptotic log-overhead exponent from <span class="arithmatex">\(16\pi\|H_b\|_1\)</span> to <span class="arithmatex">\(8\pi\|H_b\|_1\)</span> inside the same exact <span class="arithmatex">\(O(R \cdot E_{\mathrm{tot}})\)</span> Knapsack DP.</li>
+<li><strong>Dynamic <code>TeleData</code> + <code>TeleGate</code> Migration:</strong> <code>optimize_dynamic_teledata_telegate</code> + <code>build_dynamic_hamilton_hdh</code> jointly optimize per-layer <code>EdgeRole.TELEGATE</code> costs against inter-layer <code>EdgeRole.TELEDATA</code> qubit migrations (<code>-66.7%</code> ping-pong Bell pairs on 16q–64q 2D Heisenberg grids, exact live <code>hdh.passes.cut.cost</code> match).</li>
+<li><strong>QPU-Aligned Block-BK &amp; 32q–100q Double Factorization:</strong> <code>mo_integrals_to_mapped_hamilton_proc(..., mapping="block_bk")</code> eliminates global Bravyi–Kitaev's <code>+176%</code> cross-QPU leakage penalty (<code>-69.3%</code> vs. global BK, <code>-15.3%</code> vs. JW on 16q 4-QPU <span class="arithmatex">\(\mathrm{H}_8\)</span>), while <code>compile_distributed_double_factorization</code> cuts Bell pairs by <strong><code>9.1–20.1×</code></strong> across real 32q–100q <code>PySCF</code> molecules (<code>H16</code> 32q through <code>H50</code> 100q in <code>0.16–3.40 s</code>).</li>
+<li><strong>Photonic Link-Layer &amp; Distillation Latency:</strong> <code>benchmark_plan_photonic_wallclock</code> simulates stochastic optical heralding (<code>200 Hz–20 kHz</code>), finite communication buffers <span class="arithmatex">\(B\)</span>, memory <span class="arithmatex">\(T_2\)</span>, and BBPSSW distillation (<code>3.2–160×</code> wall-clock speedups).</li>
+<li><strong>QPU-Aligned Block-MPS Verification (<code>BlockMPS</code>):</strong> Coarse-grained QPU-site tensor-network verifier with zero intra-QPU SVDs (<code>372×</code> more accurate and <code>1.9×</code> faster than C++ 1D MPS on 16q 6-31G <span class="arithmatex">\(\mathrm{H}_4\)</span>, plus exact inter-QPU von Neumann and Rényi-<span class="arithmatex">\(1/2\)</span> seam entropy <span class="arithmatex">\(S_{1/2}\)</span>).</li>
+</ul>
+<p><img alt="32q-100q Double Factorization and photonic link wall-clock latency" src="../img/hamilton/fig11_phase2_100q_and_photonic.svg" /></p>
+<p><img alt="QPU-Aligned Block-MPS and 16q-40q accuracy verification" src="../img/hamilton/fig10_mps_block_mps_40q.svg" /></p>
+<h3 id="6-parametric-distributed-ansatze-qaoa-uccsd-cut-aware-adapt-vqe">6. Parametric Distributed Ansätze (<code>QAOA</code>, <code>UCCSD</code>, &amp; Cut-Aware <code>ADAPT-VQE</code>)</h3>
+<p>Every QAOA cost layer, UCCSD excitation, and ADAPT-VQE pool operator can be compiled <strong>once</strong> into a reusable <code>HDH</code> partition and Cat-burst skeleton (<code>ParametricDistributedAnsatz</code>), with microsecond angle-aware Joint-LOCC re-allocation at live optimizer parameters <span class="arithmatex">\(\vec{\theta}\)</span>:</p>
+<pre><code class="language-python">from hdh.hamilton import (
+    Partition,
+    build_qaoa_parametric_ansatz,
+    build_uccsd_fermionic_pool,
+    run_distributed_adapt_vqe,
+)
+from hdh.passes.cut import cost as hdh_cut_cost
+
+# Compile-once 16-qubit (4x4 QPU) weighted MaxCut QAOA skeleton
+edges = [(i, i + 1, 0.9) for i in range(15)] + [(0, 4, 0.55), (1, 5, 0.05), (2, 6, 0.06)]
+part = Partition(tuple(q // 4 for q in range(16)))
+qaoa = build_qaoa_parametric_ansatz(16, edges, p_layers=2, capacities=(4, 4, 4, 4), partition=part)
+
+# Re-solve exact Joint-LOCC Knapsack at live angles theta (microseconds!)
+snap = qaoa.reallocate_for_parameters([0.22, 0.40, 0.22, 0.40], max_gamma_sq=100.0, cutting_mode=&quot;joint_locc_global&quot;)
+g, psets = qaoa.to_hdh_graph(snap)
+q_ebits, n_cut = hdh_cut_cost(g, psets)
+assert int(round(q_ebits)) == snap.remaining_cat_ebits
+</code></pre>
+<p>On localized 8q <span class="arithmatex">\(\mathrm{H}_4\)</span> (<code>2×4</code> QPUs, 14 iterations), <code>run_distributed_adapt_vqe(..., comm_penalty=3.0)</code> beats standard ADAPT-VQE in <strong>both</strong> energy accuracy (<code>1.34 mHa</code> chemical accuracy vs. <code>17.47 mHa</code>) and communication (<code>22 → 8</code> pure Cat-ebits, dropping to <strong><code>0</code> Bell pairs</strong> at <span class="arithmatex">\(\Gamma^2 = 10.0\)</span> under Joint-LOCC), while cutting 16q–32q multi-QPU MaxCut QAOA communication by <strong><code>90.3–94.2%</code></strong> vs. naive CNOTs.</p>
+<hr />
+<h2 id="scope-and-honest-limitations">Scope and Honest Limitations</h2>
+<ul>
+<li><strong>Compact canonical 2nd-order scheduling:</strong> Pass <code>bch_order=2</code> to <code>compile_hamilton_dqc</code> when targeting 2nd-order symmetric Strang on compact canonical Hamiltonians where <span class="arithmatex">\(\Delta^*_{O2} = 0\)</span>.</li>
+<li><strong>Hybrid + RUS vs. Pure RUS:</strong> On <code>CutOpt</code> inputs, Hybrid Knapsack adds a modest <code>0.5–3.9%</code> further saving below Pure Adaptive RUS (compared to <code>20–52%</code> on Fixed-Cat hardware) because Adaptive RUS already scales linearly with small weak-block <span class="arithmatex">\(\ell_1\)</span> norms.</li>
+<li><strong>Photonic link requirement for RUS:</strong> Adaptive RUS requires native weak-entanglement (or Procrustean) link generation; on fixed-fidelity Bell-pair links without weak-state support, use Hybrid-Cat (<code>emit_distributed_trotter_step</code> / <code>emit_mbqc_trotter_step</code>).</li>
+</ul>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../hamilton/" class="btn btn-neutral float-left" title="Distributed Hamiltonian Compilation"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../vis/" class="btn btn-neutral float-right" title="Visualizing HDHs">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../hamilton/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../vis/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

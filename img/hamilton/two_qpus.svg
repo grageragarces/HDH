@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 330" font-family="Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">Four qubits split across two QPUs</title>
+  <desc id="d">Qubits 0 and 1 are on QPU 0, and qubits 2 and 3 are on QPU 1. Strong links join 0 to 1 and 2 to 3 inside each QPU. A strong link joins 1 to 2 and a weak link joins 0 to 3, both between the QPUs.</desc>
+  <rect width="760" height="330" fill="#ffffff"/>
+  <rect x="40" y="90" width="290" height="130" rx="14" fill="#eef4fb" stroke="#2f6db5" stroke-width="2"/>
+  <rect x="430" y="90" width="290" height="130" rx="14" fill="#eef4fb" stroke="#2f6db5" stroke-width="2"/>
+  <text x="185" y="246" text-anchor="middle" font-size="17" font-weight="bold" fill="#2f6db5">QPU 0</text>
+  <text x="575" y="246" text-anchor="middle" font-size="17" font-weight="bold" fill="#2f6db5">QPU 1</text>
+  <g fill="none">
+    <path d="M105 155 H265 M495 155 H655" stroke="#444444" stroke-width="6"/>
+    <path d="M265 155 H495" stroke="#c8500a" stroke-width="6"/>
+    <path d="M105 155 C 160 0, 600 0, 655 155" stroke="#c8500a" stroke-width="2.5" stroke-dasharray="7 6"/>
+  </g>
+  <g fill="#ffffff" stroke="#222222" stroke-width="2">
+    <circle cx="105" cy="155" r="24"/><circle cx="265" cy="155" r="24"/><circle cx="495" cy="155" r="24"/><circle cx="655" cy="155" r="24"/>
+  </g>
+  <g font-size="17" text-anchor="middle" fill="#222222">
+    <text x="105" y="161">q0</text><text x="265" y="161">q1</text><text x="495" y="161">q2</text><text x="655" y="161">q3</text>
+  </g>
+  <g font-size="15" text-anchor="middle">
+    <text x="380" y="28" fill="#a84308">weak link: cut it, or use a Bell pair</text>
+    <text x="380" y="140" fill="#a84308">strong link:</text>
+    <text x="380" y="182" fill="#a84308">Bell pairs</text>
+    <text x="185" y="140" fill="#444444">ordinary gates</text>
+    <text x="575" y="140" fill="#444444">ordinary gates</text>
+  </g>
+  <g font-size="14" fill="#222222">
+    <path d="M150 290 H190" stroke="#444444" stroke-width="6"/><text x="200" y="295">inside one QPU</text>
+    <path d="M330 290 H370" stroke="#c8500a" stroke-width="6"/><text x="380" y="295">strong, between QPUs</text>
+    <path d="M550 290 H590" stroke="#c8500a" stroke-width="2.5" stroke-dasharray="7 6"/><text x="600" y="295">weak, between QPUs</text>
+  </g>
+</svg>

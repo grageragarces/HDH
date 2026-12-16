@@ -81,6 +81,10 @@
                 </li>
               </ul>
               <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../hamilton_details/">Hamiltonian Compilation: details and benchmarks</a>
+                </li>
+              </ul>
+              <ul>
                 <li class="toctree-l1"><a class="reference internal" href="../vis/">Visualizing HDHs</a>
                 </li>
               </ul>
@@ -491,7 +495,7 @@ q_ebits, n_cut_blocks = cost(graph, partition_to_hdh_sets(graph, plan.partition)
 qiskit_out = emit_distributed_trotter_step(plan, level=2, allocation=alloc)
 mbqc_out = emit_mbqc_trotter_step(plan, allocation=alloc)
 </code></pre>
-<p>For the full usage guide, architecture diagram, and state-of-the-art benchmarks against <code>Paulihedral+AutoComm</code>, <code>QBX</code>, <code>qiskit-addon-cutting</code>, and circuit-level <code>HDH</code>, see <a href="../hamilton/">Distributed Hamiltonian Compilation</a>.</p>
+<p>For a plain-language guide with a worked example, see <a href="../hamilton/">Distributed Hamiltonian Compilation</a>. For the architecture diagram and benchmarks against <code>Paulihedral+AutoComm</code>, <code>QBX</code>, <code>qiskit-addon-cutting</code>, and circuit-level <code>HDH</code>, see <a href="../hamilton_details/">technical details and benchmarks</a>.</p>
 <hr />
 <h1 id="make-your-own-instruction-set">Make your own instruction set</h1>
 <p>Beyond the given models and converters, you can also make your own model class by defining the desired HDH motif construction.

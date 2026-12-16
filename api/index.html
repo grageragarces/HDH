@@ -65,6 +65,10 @@
                 </li>
               </ul>
               <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../hamilton_details/">Hamiltonian Compilation: details and benchmarks</a>
+                </li>
+              </ul>
+              <ul>
                 <li class="toctree-l1"><a class="reference internal" href="../vis/">Visualizing HDHs</a>
                 </li>
               </ul>
@@ -7323,9 +7327,9 @@ labels so that index <code>i</code> in <code>HamiltonProc</code> corresponds to 
         <p>Lower ONE Trotter step of a compiled plan (pure entanglement or hybrid)
 into a concrete, executable distributed Qiskit QuantumCircuit.</p>
 <ul>
-<li>If <code>allocation</code> is provided, blocks in <code>allocation.cut_block_indices</code> are omitted from
-  the entangled quantum link schedule (simulated via strictly-LO per-QPU QPD circuits
-  using <code>emit_hybrid_qpd_sample_circuit</code>).</li>
+<li>If <code>allocation</code> is provided, blocks in <code>allocation.cut_block_indices</code> are omitted, so the
+  circuit alone does not implement the full step. The QPD circuits that would replace them
+  are not emitted; <code>simulate_noisy_hybrid_schedule</code> estimates the result of a hybrid run.</li>
 <li>If <code>dynamic_feedforward=True</code>, emits real hardware mid-circuit <code>measure</code> + <code>if_test</code> + <code>reset</code>
   (exportable to OpenQASM 3).</li>
 <li>If <code>dynamic_feedforward=False</code>, emits the exact deferred-measurement unitary equivalent
@@ -7420,9 +7424,9 @@ into a concrete, executable distributed Qiskit QuantumCircuit.</p>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Lower ONE Trotter step of a compiled plan (pure entanglement or hybrid)</span>
 <span class="sd">    into a concrete, executable distributed Qiskit QuantumCircuit.</span>
 
-<span class="sd">    - If `allocation` is provided, blocks in `allocation.cut_block_indices` are omitted from</span>
-<span class="sd">      the entangled quantum link schedule (simulated via strictly-LO per-QPU QPD circuits</span>
-<span class="sd">      using `emit_hybrid_qpd_sample_circuit`).</span>
+<span class="sd">    - If `allocation` is provided, blocks in `allocation.cut_block_indices` are omitted, so the</span>
+<span class="sd">      circuit alone does not implement the full step. The QPD circuits that would replace them</span>
+<span class="sd">      are not emitted; `simulate_noisy_hybrid_schedule` estimates the result of a hybrid run.</span>
 <span class="sd">    - If `dynamic_feedforward=True`, emits real hardware mid-circuit `measure` + `if_test` + `reset`</span>
 <span class="sd">      (exportable to OpenQASM 3).</span>
 <span class="sd">    - If `dynamic_feedforward=False`, emits the exact deferred-measurement unitary equivalent</span>
@@ -14469,14 +14473,7 @@ smaller than the number of qubits.</p>
 
             <details class="quote">
               <summary>Source code in <code>hdh/passes/cut.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">659</span>
-<span class="normal">660</span>
-<span class="normal">661</span>
-<span class="normal">662</span>
-<span class="normal">663</span>
-<span class="normal">664</span>
-<span class="normal">665</span>
-<span class="normal">666</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">666</span>
 <span class="normal">667</span>
 <span class="normal">668</span>
 <span class="normal">669</span>
@@ -14714,7 +14711,14 @@ smaller than the number of qubits.</p>
 <span class="normal">901</span>
 <span class="normal">902</span>
 <span class="normal">903</span>
-<span class="normal">904</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_cut</span><span class="p">(</span><span class="n">hdh_graph</span><span class="p">,</span> <span class="n">k</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">cap</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span>
+<span class="normal">904</span>
+<span class="normal">905</span>
+<span class="normal">906</span>
+<span class="normal">907</span>
+<span class="normal">908</span>
+<span class="normal">909</span>
+<span class="normal">910</span>
+<span class="normal">911</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_cut</span><span class="p">(</span><span class="n">hdh_graph</span><span class="p">,</span> <span class="n">k</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">cap</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span>
                 <span class="n">dist</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
                 <span class="n">beam_k</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">3</span><span class="p">,</span>
                 <span class="n">backtrack_window</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
@@ -15295,7 +15299,9 @@ share a hyperedge with. Requires the <code>kahypar</code> extra.</p>
 <span class="normal">261</span>
 <span class="normal">262</span>
 <span class="normal">263</span>
-<span class="normal">264</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kahypar_cutter</span><span class="p">(</span>
+<span class="normal">264</span>
+<span class="normal">265</span>
+<span class="normal">266</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kahypar_cutter</span><span class="p">(</span>
     <span class="n">hdh</span><span class="p">,</span>
     <span class="n">k</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="n">cap</span><span class="p">,</span>
@@ -15392,6 +15398,8 @@ share a hyperedge with. Requires the <code>kahypar</code> extra.</p>
         <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">qs</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span><span class="p">:</span>
             <span class="n">hedge_pins</span><span class="o">.</span><span class="n">append</span><span class="p">([</span><span class="n">q_to_vid</span><span class="p">[</span><span class="n">q</span><span class="p">]</span> <span class="k">for</span> <span class="n">q</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">qs</span><span class="p">)])</span>
             <span class="n">hedge_weights</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+
+    <span class="n">hedge_pins</span><span class="o">.</span><span class="n">sort</span><span class="p">()</span>  <span class="c1"># KaHyPar&#39;s result depends on the order of the edges</span>
 
     <span class="c1"># Degenerate case: no multi-qubit couplings</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">hedge_pins</span><span class="p">:</span>
@@ -15536,9 +15544,7 @@ the <code>kahypar</code> extra.</p>
 </table>
             <details class="quote">
               <summary>Source code in <code>hdh/passes/cut.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">267</span>
-<span class="normal">268</span>
-<span class="normal">269</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">269</span>
 <span class="normal">270</span>
 <span class="normal">271</span>
 <span class="normal">272</span>
@@ -15657,7 +15663,11 @@ the <code>kahypar</code> extra.</p>
 <span class="normal">385</span>
 <span class="normal">386</span>
 <span class="normal">387</span>
-<span class="normal">388</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kahypar_cutter_nodebalanced</span><span class="p">(</span>
+<span class="normal">388</span>
+<span class="normal">389</span>
+<span class="normal">390</span>
+<span class="normal">391</span>
+<span class="normal">392</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kahypar_cutter_nodebalanced</span><span class="p">(</span>
     <span class="n">hdh</span><span class="p">,</span>
     <span class="n">k</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
@@ -15706,6 +15716,8 @@ the <code>kahypar</code> extra.</p>
         <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">pins</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span><span class="p">:</span>
             <span class="n">hedge_pins</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">pins</span><span class="p">)</span>
             <span class="n">hedge_weights</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+
+    <span class="n">hedge_pins</span><span class="o">.</span><span class="n">sort</span><span class="p">()</span>  <span class="c1"># KaHyPar&#39;s result depends on the order of the edges</span>
 
     <span class="c1"># Degenerate case: no usable hyperedges</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">hedge_pins</span><span class="p">:</span>
@@ -15884,15 +15896,7 @@ Kernighan-Lin bisection when METIS is unavailable.</p>
 
             <details class="quote">
               <summary>Source code in <code>hdh/passes/cut.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1159</span>
-<span class="normal">1160</span>
-<span class="normal">1161</span>
-<span class="normal">1162</span>
-<span class="normal">1163</span>
-<span class="normal">1164</span>
-<span class="normal">1165</span>
-<span class="normal">1166</span>
-<span class="normal">1167</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1167</span>
 <span class="normal">1168</span>
 <span class="normal">1169</span>
 <span class="normal">1170</span>
@@ -15931,7 +15935,15 @@ Kernighan-Lin bisection when METIS is unavailable.</p>
 <span class="normal">1203</span>
 <span class="normal">1204</span>
 <span class="normal">1205</span>
-<span class="normal">1206</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">metis_telegate</span><span class="p">(</span><span class="n">hdh</span><span class="p">:</span> <span class="s2">&quot;HDH&quot;</span><span class="p">,</span> <span class="n">partitions</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">capacities</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">List</span><span class="p">[</span><span class="n">Set</span><span class="p">[</span><span class="nb">str</span><span class="p">]],</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">bool</span><span class="p">,</span> <span class="nb">str</span><span class="p">]:</span>
+<span class="normal">1206</span>
+<span class="normal">1207</span>
+<span class="normal">1208</span>
+<span class="normal">1209</span>
+<span class="normal">1210</span>
+<span class="normal">1211</span>
+<span class="normal">1212</span>
+<span class="normal">1213</span>
+<span class="normal">1214</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">metis_telegate</span><span class="p">(</span><span class="n">hdh</span><span class="p">:</span> <span class="s2">&quot;HDH&quot;</span><span class="p">,</span> <span class="n">partitions</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">capacities</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">List</span><span class="p">[</span><span class="n">Set</span><span class="p">[</span><span class="nb">str</span><span class="p">]],</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">bool</span><span class="p">,</span> <span class="nb">str</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Partition qubits with METIS on the telegate graph, then repair bins over</span>
 <span class="sd">    capacity.</span>
 
@@ -16036,14 +16048,7 @@ in no partition are ignored.</p>
 
             <details class="quote">
               <summary>Source code in <code>hdh/passes/cut.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">908</span>
-<span class="normal">909</span>
-<span class="normal">910</span>
-<span class="normal">911</span>
-<span class="normal">912</span>
-<span class="normal">913</span>
-<span class="normal">914</span>
-<span class="normal">915</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">915</span>
 <span class="normal">916</span>
 <span class="normal">917</span>
 <span class="normal">918</span>
@@ -16091,7 +16096,14 @@ in no partition are ignored.</p>
 <span class="normal">960</span>
 <span class="normal">961</span>
 <span class="normal">962</span>
-<span class="normal">963</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">cost</span><span class="p">(</span><span class="n">hdh_graph</span><span class="p">,</span> <span class="n">partitions</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="nb">float</span><span class="p">]:</span>
+<span class="normal">963</span>
+<span class="normal">964</span>
+<span class="normal">965</span>
+<span class="normal">966</span>
+<span class="normal">967</span>
+<span class="normal">968</span>
+<span class="normal">969</span>
+<span class="normal">970</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">cost</span><span class="p">(</span><span class="n">hdh_graph</span><span class="p">,</span> <span class="n">partitions</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="nb">float</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Count cut hyperedges, separately for quantum and classical ones.</span>
 
 <span class="sd">    A hyperedge is cut when its nodes lie in more than one partition; nodes</span>
