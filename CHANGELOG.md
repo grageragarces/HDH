@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.1.0
+
+Adds Hamiltonian compilation and communication scheduling. Existing APIs are
+unchanged.
+
+### Added
+
+- `hdh.models.hamilton.HamiltonModel`, a `Model` that represents a symbolic
+  Pauli Hamiltonian, or a compiled plan for one, as an HDH (#84).
+- `hdh.hamilton`, a subpackage that compiles Hamiltonian simulation for
+  distributed devices before Trotterization (#84):
+  - `HamiltonProc` builds Hamiltonians from Pauli lists or a Qiskit
+    `SparsePauliOp`.
+  - `compile_hamilton_dqc` partitions under strict QPU capacities and checks
+    symbolically that the result is equivalent to the input.
+  - `compute_exact_hybrid_pareto` trades Bell pairs against circuit-cutting
+    sampling overhead.
+  - `emit_distributed_trotter_step` and `emit_mbqc_trotter_step` lower a plan to
+    Qiskit/OpenQASM 3 circuits and to native `MBQC` patterns.
+  - Also included: adaptive repeat-until-success costing, statevector and
+    block-MPS verification, dynamic teledata/telegate migration, fermion-to-qubit
+    mappings, double factorization and photonic-link simulation.
+- `hdh.passes.comm_schedule`, re-exported from `hdh.passes`, describes when
+  partitions communicate, not only how often: `communication_layers`,
+  `pack_matching_rounds` and `communication_metrics` (#82).
+
+### Documentation
+
+- New "Distributed Hamiltonian Compilation" page (`docs/hamilton.md`), and a
+  communication-schedule section in `docs/passes.md`.
+- The README cites the JOSS article and links the Zenodo archive.
+
 ## 1.0.0
 
 First stable release, the version archived for the JOSS paper. It contains the
