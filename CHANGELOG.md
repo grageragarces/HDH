@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The partitioners (`compute_cut`, `kahypar_cutter`, `kahypar_cutter_nodebalanced`
+  and `metis_telegate`) give the same partition every time for the same input.
+  Ties used to depend on Python's hash seed, so a result could change between
+  runs. Cut costs are the same on average, but a single circuit's can differ
+  from 1.2.0.
+
+### Documentation
+
+- `docs/hamilton.md` is rewritten as a plain-language guide with a worked
+  example. The methods and benchmarks moved to `docs/hamilton_details.md`.
+
 ## 1.2.0
 
 Partitioned circuits can now be turned into runnable distributed circuits and

@@ -57,8 +57,9 @@ It provides a unified structure that makes it easier to:
 pip install hdh
 ```
 
-Qiskit conversion works out of the box. Cirq, PennyLane, Amazon Braket, and
-the KaHyPar/METIS partitioners are optional and installed via extras:
+Qiskit conversion and Hamiltonian compilation (`hdh.hamilton`) work out of the
+box. Cirq, PennyLane, Amazon Braket, and the KaHyPar/METIS partitioners are
+optional and installed via extras:
 
 ```bash
 pip install 'hdh[cirq]'        # Cirq conversion (needs Python >=3.11)
@@ -138,7 +139,7 @@ graph = HamiltonModel.from_hybrid_plan(plan, alloc).build_hdh()
 q_ebits, n_cut_blocks = cost(graph, partition_to_hdh_sets(graph, plan.partition))
 ```
 
-See [docs/hamilton.md](docs/hamilton.md) for the full usage guide, multi-backend Qiskit/MBQC/RUS lowering, and benchmarks against `Paulihedral+AutoComm`, `QBX`, `qiskit-addon-cutting`, and circuit-level `HDH`.
+See [docs/hamilton.md](docs/hamilton.md) for a plain-language guide with a worked example, and [docs/hamilton_details.md](docs/hamilton_details.md) for the methods, the MBQC and RUS backends, and benchmarks against `Paulihedral+AutoComm`, `QBX`, `qiskit-addon-cutting`, and circuit-level `HDH`.
 
 ---
 

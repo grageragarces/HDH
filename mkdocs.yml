@@ -6,6 +6,7 @@ nav:
   - Why HDHs?: why.md
   - Quantum Computational Model mappings to HDHs: models.md
   - Distributed Hamiltonian Compilation: hamilton.md
+  - "Hamiltonian Compilation: details and benchmarks": hamilton_details.md
   - Visualizing HDHs: vis.md
   - Partitioning HDHs for distribution: passes.md
   - API Reference: api.md
