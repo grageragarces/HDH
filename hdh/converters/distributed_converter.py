@@ -9,7 +9,7 @@ original circuit does while only Bell pairs and classical bits cross devices.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
@@ -20,7 +20,9 @@ from hdh.converters.qiskit_converter import (
     _make_gate, _ordered_operations, _parse_cbit, _parse_qubit, from_qiskit,
 )
 from hdh.hdh import EdgeRole, HDH, Hyperedge, NodeID, _coerce
-from hdh.passes.primitives import _bell_pair, _cat_disentangle, _cat_entangle, _teleport
+from hdh.passes.primitives import (
+    BELL_LABEL, _bell_pair, _cat_disentangle, _cat_entangle, _teleport,
+)
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,114 @@ class DistributedCircuit:
         for node, d in device.items():
             partitions[d].add(node)
         return hdh, partitions
+
+    def noise_model(
+        self,
+        bell_fidelity: Union[float, Mapping[Tuple[int, int], float]] = 1.0,
+        gate_error: float = 0.0,
+        readout_error: float = 0.0,
+    ):
+        """A Qiskit Aer noise model for this circuit, with separate noise levels
+        for the network and for the devices. Needs ``pip install 'hdh[aer]'``.
+
+        It only fits this circuit, since it depends on which device each qubit
+        is on. Transpile the circuit for the simulator before running it, so
+        that every gate is one the noise applies to. The result is an ordinary
+        ``NoiseModel``, so other errors can be added to it.
+
+        Args:
+            bell_fidelity: Fidelity of the Bell pairs shared between devices,
+                from 1 (perfect) to 0.25 (no entanglement left, pure noise).
+                Either one value for all links, or one per link, e.g.
+                ``{(0, 1): 0.95, (1, 2): 0.9}``.
+            gate_error: Average error rate of the two-qubit gates inside each
+                device. Single-qubit gates are ideal.
+            readout_error: Probability that a measurement gives the wrong bit,
+                including the measurements made by teledata and telegate.
+
+        Raises:
+            ImportError: If Qiskit Aer isn't installed.
+            ValueError: If a level is out of range, or a link the circuit uses
+                has no fidelity.
+
+        Examples:
+            >>> from qiskit import QuantumCircuit, transpile
+            >>> from qiskit_aer import AerSimulator  # doctest: +SKIP
+            >>> qc = QuantumCircuit(2, 2)
+            >>> _ = qc.h(0); _ = qc.cx(0, 1); _ = qc.measure([0, 1], [0, 1])
+            >>> distributed = to_distributed_qiskit(from_qiskit(qc), [{"q0"}, {"q1"}])
+            >>> noise = distributed.noise_model(bell_fidelity=0.9)  # doctest: +SKIP
+            >>> simulator = AerSimulator(noise_model=noise)  # doctest: +SKIP
+            >>> job = simulator.run(transpile(distributed.circuit, simulator))  # doctest: +SKIP
+        """
+        try:
+            from qiskit_aer.noise import NoiseModel, ReadoutError, depolarizing_error
+        except ImportError as error:
+            raise ImportError(
+                "Noise models need Qiskit Aer: pip install 'hdh[aer]'"
+            ) from error
+
+        _check_level("gate_error", gate_error, 0, 0.75)
+        _check_level("readout_error", readout_error, 0, 1)
+        links = self._link_fidelities(bell_fidelity)
+
+        def two_qubit_error(error: float):
+            # Depolarizing noise of strength p leaves a Bell pair with fidelity
+            # 1 - 3p/4, and gives a two-qubit gate that same average error rate.
+            return depolarizing_error(4 * error / 3, 2)
+
+        qubits = range(self.circuit.num_qubits)
+        device = self.device_of
+        noise = NoiseModel()
+        for (a, b), fidelity in links.items():
+            if fidelity < 1:
+                error = two_qubit_error(1 - fidelity)
+                for pair in ((i, j) for i in qubits for j in qubits):
+                    if (device[pair[0]], device[pair[1]]) in ((a, b), (b, a)):
+                        noise.add_quantum_error(error, [BELL_LABEL], pair)
+        if gate_error:
+            # "cx" is what the transpiler turns any other gate into. The Bell pairs'
+            # cx isn't affected: Aer looks up a labelled gate by its label only.
+            names = sorted(_two_qubit_gate_names(self.circuit) | {"cx"})
+            noise.add_all_qubit_quantum_error(two_qubit_error(gate_error), names)
+        if readout_error:
+            p = readout_error
+            noise.add_all_qubit_readout_error(ReadoutError([[1 - p, p], [p, 1 - p]]))
+        return noise
+
+    def _link_fidelities(
+        self, bell_fidelity: Union[float, Mapping[Tuple[int, int], float]]
+    ) -> Dict[Tuple[int, int], float]:
+        """The Bell pair fidelity of every link the circuit uses."""
+        used = sorted({tuple(sorted((c.source, c.target)))
+                       for c in self.communications if c.kind != "classical"})
+        if not isinstance(bell_fidelity, Mapping):
+            _check_level("bell_fidelity", bell_fidelity, 0.25, 1)
+            return {link: bell_fidelity for link in used}
+
+        given = {tuple(sorted(link)): fidelity for link, fidelity in bell_fidelity.items()}
+        for link, fidelity in given.items():
+            _check_level(f"bell_fidelity of link {link}", fidelity, 0.25, 1)
+        missing = [link for link in used if link not in given]
+        if missing:
+            raise ValueError(f"No bell_fidelity given for links {missing}, which the circuit uses.")
+        return {link: given[link] for link in used}
+
+
+def _check_level(name: str, value: float, low: float, high: float) -> None:
+    if not low <= value <= high:
+        raise ValueError(f"{name} must be between {low} and {high}, got {value}.")
+
+
+def _two_qubit_gate_names(circuit: QuantumCircuit) -> Set[str]:
+    """Names of the two-qubit gates in `circuit`, conditional ones included."""
+    names = set()
+    for item in circuit.data:
+        for block in getattr(item.operation, "blocks", ()):
+            names |= _two_qubit_gate_names(block)
+        if isinstance(item.operation, Gate) and item.operation.num_qubits == 2:
+            names.add(item.operation.name)
+    return names
 
 
 def to_distributed_qiskit(

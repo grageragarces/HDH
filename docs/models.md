@@ -344,6 +344,32 @@ In the circuit, QPU ``i`` owns the registers ``qpu<i>`` (its qubits) and ``qpu<i
 
 A Bell pair is never shared between gates, so the count is what the partition costs without further optimisation.
 
+### Simulating noisy links
+
+Links between QPUs are usually much noisier than the gates inside them. ``distributed.noise_model`` sets both levels separately, for simulation with [Qiskit Aer](https://qiskit.github.io/qiskit-aer/) (``pip install 'hdh[aer]'``). Continuing the example above:
+
+```python
+from qiskit import transpile
+from qiskit.result import marginal_counts
+from qiskit_aer import AerSimulator
+
+for fidelity in (1.0, 0.95, 0.8):
+    noise = distributed.noise_model(bell_fidelity=fidelity, gate_error=0.001, readout_error=0.001)
+    simulator = AerSimulator(noise_model=noise)
+    result = simulator.run(transpile(distributed.circuit, simulator), shots=10_000).result()
+
+    # Keep the 4 bits of the original circuit, which come before the corrections.
+    counts = marginal_counts(result, range(4)).get_counts()
+    good = counts.get("0000", 0) + counts.get("1111", 0)
+    print(f"Bell pair fidelity {fidelity}: {good / 10_000:.1%} of shots are valid GHZ outcomes")
+```
+
+* ``bell_fidelity`` is the fidelity of the Bell pairs shared between QPUs, from 1 (perfect) to 0.25 (pure noise). Give one value for every link, or one per link: ``{(0, 1): 0.95, (1, 2): 0.9}``.
+* ``gate_error`` is the average error rate of two-qubit gates inside a QPU.
+* ``readout_error`` is the probability that a measurement gives the wrong bit. It also affects the measurements made by teledata and telegate.
+
+Gate and link errors are modelled as depolarizing noise. Single-qubit gates are ideal, and qubits don't lose coherence while they wait for a link. The result is an ordinary Aer ``NoiseModel``, so you can add other errors to it. Always transpile the circuit for the simulator, as above, and build a new noise model for each distributed circuit, because it depends on which QPU each qubit is on.
+
 ### Getting only the local part of each partition
 
 ``partitions_to_qiskit`` returns one Qiskit ``QuantumCircuit`` per QPU with only the gates whose qubits are entirely local to that partition. Cross-partition gates are left out, so together these circuits don't compute what the original did.

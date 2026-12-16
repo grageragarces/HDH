@@ -6,6 +6,9 @@
 
 - `hdh.converters.to_distributed_qiskit` turns a partitioned circuit HDH into one
   runnable Qiskit circuit, replacing every cut with teledata or telegate (#2).
+- `DistributedCircuit.noise_model` builds a Qiskit Aer noise model with separate
+  noise levels for the links between devices and for the devices themselves
+  (#43). It needs the new `aer` extra: `pip install 'hdh[aer]'`.
 
 ### Fixed
 

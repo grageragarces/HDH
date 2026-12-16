@@ -65,6 +65,7 @@ pip install 'hdh[pennylane]'   # PennyLane conversion (needs Python >=3.11)
 pip install 'hdh[braket]'      # Amazon Braket conversion (needs Python >=3.11)
 pip install 'hdh[kahypar]'     # KaHyPar-based partitioning
 pip install 'hdh[metis]'       # METIS-based partitioning (metis_telegate)
+pip install 'hdh[aer]'         # Noisy simulation of distributed circuits
 pip install 'hdh[all]'         # everything above (needs Python >=3.11)
 ```
 
