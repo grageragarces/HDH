@@ -370,6 +370,8 @@ qiskit_out = emit_distributed_trotter_step(plan, level=2, allocation=alloc)
 mbqc_out = emit_mbqc_trotter_step(plan, allocation=alloc)
 ```
 
+For the full usage guide, architecture diagram, and state-of-the-art benchmarks against `Paulihedral+AutoComm`, `QBX`, `qiskit-addon-cutting`, and circuit-level `HDH`, see [Distributed Hamiltonian Compilation](hamilton.md).
+
 ---
 
 # Make your own instruction set
