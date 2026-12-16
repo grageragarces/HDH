@@ -62,6 +62,9 @@ from .hybrid import (
     HybridParetoFrontier,
     q_party_pauli_cut_gamma,
     q_party_log_gamma_sq,
+    joint_locc_log_schmidt_sq,
+    joint_locc_gamma_from_alpha,
+    verify_joint_locc_qpd_exact,
     profile_crosscut_blocks,
     compute_exact_hybrid_pareto,
     select_noisy_optimal_allocation,
@@ -103,6 +106,36 @@ from .block_mps import (
     block_mps_canonicalize_and_entropies,
     evolve_trotter_block_mps,
     evolve_multirate_block_mps,
+)
+from .dynamic_migration import (
+    DynamicLayerDecision,
+    DynamicMigrationPlan,
+    partition_hamming_distance,
+    build_2d_grid_partitions,
+    optimize_dynamic_teledata_telegate,
+    build_dynamic_hamilton_hdh,
+)
+from .fermion_mappings import (
+    build_jw_matrix,
+    build_bk_matrix,
+    build_block_bk_matrix,
+    build_majoranas_from_binary_matrix,
+    mo_integrals_to_mapped_hamilton_proc,
+)
+from .double_factorization import (
+    DoubleFactorLayer,
+    DoubleFactorizationModel,
+    double_factorize_integrals,
+    double_factorize_from_cholesky,
+    cs_decomposition_cross_qpu_angles,
+    compile_distributed_double_factorization,
+)
+from .photonic_link_sim import (
+    PhotonicHardwareProfile,
+    bbpssw_round,
+    distillation_plan,
+    simulate_photonic_schedule_mc,
+    benchmark_plan_photonic_wallclock,
 )
 
 __all__ = [
@@ -149,6 +182,9 @@ __all__ = [
     "HybridParetoFrontier",
     "q_party_pauli_cut_gamma",
     "q_party_log_gamma_sq",
+    "joint_locc_log_schmidt_sq",
+    "joint_locc_gamma_from_alpha",
+    "verify_joint_locc_qpd_exact",
     "profile_crosscut_blocks",
     "compute_exact_hybrid_pareto",
     "select_noisy_optimal_allocation",
@@ -180,4 +216,26 @@ __all__ = [
     "block_mps_canonicalize_and_entropies",
     "evolve_trotter_block_mps",
     "evolve_multirate_block_mps",
+    "DynamicLayerDecision",
+    "DynamicMigrationPlan",
+    "partition_hamming_distance",
+    "build_2d_grid_partitions",
+    "optimize_dynamic_teledata_telegate",
+    "build_dynamic_hamilton_hdh",
+    "build_jw_matrix",
+    "build_bk_matrix",
+    "build_block_bk_matrix",
+    "build_majoranas_from_binary_matrix",
+    "mo_integrals_to_mapped_hamilton_proc",
+    "DoubleFactorLayer",
+    "DoubleFactorizationModel",
+    "double_factorize_integrals",
+    "double_factorize_from_cholesky",
+    "cs_decomposition_cross_qpu_angles",
+    "compile_distributed_double_factorization",
+    "PhotonicHardwareProfile",
+    "bbpssw_round",
+    "distillation_plan",
+    "simulate_photonic_schedule_mc",
+    "benchmark_plan_photonic_wallclock",
 ]

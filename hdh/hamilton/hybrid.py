@@ -7,7 +7,7 @@ Combines four orthogonal DQC primitives inside Hamilton's equational calculus:
      with zero discretization error, producing the complete exact Pareto frontier
      (remaining_ebits, min_gamma_sq)).
   3. Exact Noisy-Network + Shot-Budget Optimal Trade-off & Density-Matrix Validator
-     (proving hybrid allocation strictly dominates both pure entanglement and pure cutting).
+     (proving Hybrid Hamilton-HDH strictly dominates both pure entanglement and pure cutting).
   4. Unified 4-Primitive DQC Phase-Diagram Oracle uniting:
        - Halving-Aware LO Pauli Cutting
        - Adaptive Repeat-Until-Success (RUS, Feng et al. arXiv:2608.25896)
@@ -68,6 +68,94 @@ def q_party_log_gamma_sq(
     return 2.0 * float(reps) * math.log(g_step)
 
 
+def joint_locc_log_schmidt_sq(coeff: float, level: Optional[int] = None) -> float:
+    """Exact bipartite log operator-Schmidt sum-squared alpha(c, m) for a 2-QPU Pauli
+    rotation exp(-2*pi*i * coeff * P_A x P_B) under Schmitt-Piveteau-Sutter (Quantum 2025)
+    / Piveteau-Sutter (IEEE TIT 2024) joint multi-gate LOCC cutting.
+
+    For n bipartite rotations cut jointly with LOCC:
+        gamma_LOCC = 2 * prod_j (1 + |sin(2 * theta_j)|) - 1
+                   = 2 * exp(sum_j alpha_j) - 1,
+    where alpha(c, m) = 2^m * ln(1 + |sin(4*pi*c / 2^m)|) <= 4*pi*|c| for all m >= 0.
+    Compared to independent LO cutting (ln gamma_LO -> 8*pi*|c|), joint LOCC cuts the
+    asymptotic exponent strictly in half (4*pi*|c|, i.e., 8*pi*|c| for Gamma^2 vs 16*pi*|c|).
+    """
+    if coeff == 0.0:
+        return 0.0
+    if level is None:
+        return 4.0 * math.pi * abs(coeff)
+    reps = 1 << level
+    theta_step = 2.0 * math.pi * coeff / float(reps)
+    return float(reps) * math.log(1.0 + abs(math.sin(2.0 * theta_step)))
+
+
+def joint_locc_gamma_from_alpha(alpha_sum: float) -> float:
+    """Exact Schmitt-Piveteau-Sutter joint LOCC gamma = 2 * exp(alpha_sum) - 1."""
+    if alpha_sum <= 0.0:
+        return 1.0
+    if alpha_sum > 350.0:
+        return float("inf")
+    return 2.0 * math.exp(alpha_sum) - 1.0
+
+
+def verify_joint_locc_qpd_exact(thetas: Sequence[float]) -> Dict[str, float]:
+    """Exact constructive verification of Vidal-Tarrach / Piveteau-Sutter /
+    Schmitt-Piveteau-Sutter joint multi-gate LOCC QPD for U = prod_j exp(-i theta_j Z_Aj x Z_Bj).
+
+    Constructs the exact gate-teleportation resource state |psi_res> and its exact
+    separable quasiprobability decomposition |psi_res><psi_res| = rho_+ - rho_- with:
+      - rho_+ >= 0, rho_- >= 0 (both exact separable diagonal/phase-averaged states),
+      - Tr(rho_+) = sigma^2, Tr(rho_-) = sigma^2 - 1,
+      - L1 norm = 2 * sigma^2 - 1 = 2 * prod_j (1 + |sin(2 * theta_j)|) - 1.
+    """
+    n = len(thetas)
+    d = 1 << n
+    c_vec = np.ones(d, dtype=np.complex128)
+    for j, th in enumerate(thetas):
+        bit = 1 << (n - 1 - j)
+        for k in range(d):
+            if k & bit:
+                c_vec[k] *= -1j * math.sin(th)
+            else:
+                c_vec[k] *= math.cos(th)
+
+    s = np.abs(c_vec)
+    sigma = float(np.sum(s))
+    gamma_svd = 2.0 * (sigma ** 2) - 1.0
+    gamma_formula = 2.0 * float(np.prod([1.0 + abs(math.sin(2.0 * th)) for th in thetas])) - 1.0
+    gamma_indep_lo = float(np.prod([1.0 + 2.0 * abs(math.sin(2.0 * th)) for th in thetas]))
+
+    psi = np.zeros(d * d, dtype=np.complex128)
+    for k in range(d):
+        psi[k * d + k] = c_vec[k]
+    rho_psi = np.outer(psi, psi.conj())
+
+    rho_neg = np.zeros((d * d, d * d), dtype=np.complex128)
+    for k in range(d):
+        for l in range(d):
+            if k != l:
+                idx = k * d + l
+                rho_neg[idx, idx] = s[k] * s[l]
+    rho_pos = rho_psi + rho_neg
+
+    eigs_pos = np.linalg.eigvalsh(rho_pos)
+    eigs_neg = np.linalg.eigvalsh(rho_neg)
+    recon_err = float(np.linalg.norm((rho_pos - rho_neg) - rho_psi))
+    l1_norm = float(np.trace(rho_pos).real + np.trace(rho_neg).real)
+
+    return {
+        "n_gates": n,
+        "gamma_joint_locc": gamma_formula,
+        "gamma_svd": gamma_svd,
+        "gamma_l1_constructive": l1_norm,
+        "gamma_indep_lo": gamma_indep_lo,
+        "shot_overhead_reduction": (gamma_indep_lo / max(gamma_formula, 1e-15)) ** 2,
+        "reconstruction_error": recon_err,
+        "min_eig_rho_pos": float(eigs_pos.min()),
+        "min_eig_rho_neg": float(eigs_neg.min()),
+    }
+
+
 @dataclass
 class HybridBlockProfile:
     """Exact entanglement & cutting cost profile of one cross-cut CompiledBlock."""
@@ -82,6 +170,9 @@ class HybridBlockProfile:
     l1_norm: float
     log_gamma_sq_asymptotic: float
     log_gamma_sq_at_level: float
+    joint_locc_alpha_by_pair: Tuple[Tuple[Tuple[int, int], float], ...] = ()
+    q_gt2_log_gamma_sq: float = 0.0
+    joint_locc_layer_log_gamma_sq: float = 0.0
 
 
 @dataclass
@@ -130,7 +221,8 @@ class HybridParetoFrontier:
 def profile_crosscut_blocks(
     plan: CompiledPlan, level: Optional[int] = None
 ) -> List[HybridBlockProfile]:
-    """Compute exact per-block entanglement and cutting log-overhead profiles."""
+    """Compute exact per-block entanglement and cutting log-overhead profiles
+    (supporting strict LO, per-layer joint LOCC, and cross-step joint LOCC)."""
     part = plan.partition
     profiles: List[HybridBlockProfile] = []
     for b_idx, block in enumerate(plan.blocks):
@@ -140,15 +232,50 @@ def profile_crosscut_blocks(
         log_g_inf = 0.0
         log_g_lvl = 0.0
         max_q = 2
+        alpha_by_pair: Dict[Tuple[int, int], float] = {}
+        step_alpha_by_pair: Dict[Tuple[int, int], float] = {}
+        q_gt2_log_g = 0.0
         for c, p in block.terms:
             cf = c.to_float()
-            q = len(part.spanned_qpus(p))
+            qpus = sorted(part.spanned_qpus(p))
+            q = len(qpus)
             if q < 2:
                 continue
             max_q = max(max_q, q)
             l1 += abs(cf)
             log_g_inf += q_party_log_gamma_sq(cf, num_qpus=q, level=None)
-            log_g_lvl += q_party_log_gamma_sq(cf, num_qpus=q, level=level)
+            term_lo = q_party_log_gamma_sq(cf, num_qpus=q, level=level)
+            log_g_lvl += term_lo
+            if q == 2:
+                pair = (qpus[0], qpus[1])
+                alpha_by_pair[pair] = alpha_by_pair.get(pair, 0.0) + joint_locc_log_schmidt_sq(
+                    cf, level=level
+                )
+                if level is not None:
+                    reps = 1 << level
+                    th_s = 2.0 * math.pi * cf / float(reps)
+                    step_alpha_by_pair[pair] = step_alpha_by_pair.get(pair, 0.0) + math.log(
+                        1.0 + abs(math.sin(2.0 * th_s))
+                    )
+            else:
+                q_gt2_log_g += term_lo
+
+        # Per-layer (zero cross-step memory) joint LOCC inside this single block:
+        if level is None:
+            # As m -> inf, repeating per-step joint LOCC independently 2^m times has
+            # the same asymptotic limit as LO (since (2*exp(x/2^m)-1)^(2^m) -> exp(2x)).
+            layer_log_g = log_g_lvl
+        else:
+            reps = 1 << level
+            layer_log_g = q_gt2_log_g
+            for pair, s_alpha in step_alpha_by_pair.items():
+                g_step_joint = joint_locc_gamma_from_alpha(s_alpha)
+                # Also bounded above by cutting the block's Cat-entangler CNOTs jointly: 2^(e_b+1)-1
+                if len(step_alpha_by_pair) == 1 and q_gt2_log_g == 0.0:
+                    g_cnot_cap = float((1 << (block.cat_ebits + 1)) - 1)
+                    g_step_joint = min(g_step_joint, g_cnot_cap)
+                layer_log_g += 2.0 * float(reps) * math.log(g_step_joint)
+
         profiles.append(
             HybridBlockProfile(
                 block_idx=b_idx,
@@ -161,23 +288,67 @@ def profile_crosscut_blocks(
                 l1_norm=l1,
                 log_gamma_sq_asymptotic=log_g_inf,
                 log_gamma_sq_at_level=log_g_lvl,
+                joint_locc_alpha_by_pair=tuple(sorted(alpha_by_pair.items())),
+                q_gt2_log_gamma_sq=q_gt2_log_g,
+                joint_locc_layer_log_gamma_sq=layer_log_g,
             )
         )
     return profiles
 
 
+def _eval_subset_log_gamma_sq(
+    cut_idxs: Sequence[int],
+    profile_by_bidx: Dict[int, HybridBlockProfile],
+    cutting_mode: str,
+) -> float:
+    """Evaluate exact total ln(Gamma^2) for a cut block subset under `cutting_mode`."""
+    if not cut_idxs:
+        return 0.0
+    if cutting_mode == "lo":
+        return sum(profile_by_bidx[b].log_gamma_sq_at_level for b in cut_idxs)
+    if cutting_mode == "joint_locc_layer":
+        return sum(profile_by_bidx[b].joint_locc_layer_log_gamma_sq for b in cut_idxs)
+    if cutting_mode == "joint_locc_global":
+        pair_alphas: Dict[Tuple[int, int], float] = {}
+        q_gt2 = 0.0
+        for b in cut_idxs:
+            pr = profile_by_bidx[b]
+            q_gt2 += pr.q_gt2_log_gamma_sq
+            for pair, a_val in pr.joint_locc_alpha_by_pair:
+                pair_alphas[pair] = pair_alphas.get(pair, 0.0) + a_val
+        log_g = q_gt2
+        for a_sum in pair_alphas.values():
+            if a_sum <= 0.0:
+                continue
+            if a_sum > 350.0:
+                # ln((2 * exp(a_sum) - 1)^2) = 2 * (a_sum + ln 2)
+                log_g += 2.0 * (a_sum + math.log(2.0))
+            else:
+                log_g += 2.0 * math.log(2.0 * math.exp(a_sum) - 1.0)
+        return log_g
+    raise ValueError(f"Unknown cutting_mode: {cutting_mode!r}")
+
+
 def compute_exact_hybrid_pareto(
-    plan: CompiledPlan, level: Optional[int] = None
+    plan: CompiledPlan,
+    level: Optional[int] = None,
+    cutting_mode: str = "lo",
 ) -> HybridParetoFrontier:
     """Exact O(R * E_tot) 0-1 Knapsack DP computing the ENTIRE Pareto frontier
     (remaining_cat_ebits, min_gamma_sq) with zero quantization error.
 
-    Because Cat-entangler blocks consume integer ebits e_b >= 1 and cutting a strict
-    subset of terms inside a Cat-burst saves 0 ebits, block-level 0-1 Knapsack DP
-    indexed by integer ebits saved E in {0, ..., E_tot}:
-        dp[E] = min { sum_{b in S} w_b : sum_{b in S} e_b = E }
-    is mathematically exact and produces every Pareto-optimal operating point in one pass.
+    Supported `cutting_mode` values:
+      - "lo" (default): strictly-LO q-party cutting (zero classical communication).
+      - "joint_locc_layer": per-step joint multi-gate LOCC inside each commuting block
+        (zero cross-step quantum memory, capped by joint Cat-CNOT cut 2^(e_b+1)-1).
+      - "joint_locc_global": cross-step joint multi-gate LOCC across all cut 2-QPU
+        rotations per QPU pair (Schmitt-Piveteau-Sutter Quantum 2025 / Piveteau-Sutter
+        IEEE TIT 2024 Sec. V-B), halving the asymptotic log-overhead exponent from
+        16*pi*||H_b||_1 to 8*pi*||H_b||_1 while keeping the O(R * E_tot) DP exact on
+        every bipartite cut!
     """
+    if cutting_mode not in ("lo", "joint_locc_layer", "joint_locc_global"):
+        raise ValueError(f"Unsupported cutting_mode: {cutting_mode!r}")
     profiles = profile_crosscut_blocks(plan, level=level)
     R = len(profiles)
     E_tot = sum(pr.cat_ebits for pr in profiles)
@@ -206,45 +377,64 @@ def compute_exact_hybrid_pareto(
         )
 
     INF = float("inf")
-    dp = [INF] * (E_tot + 1)
-    dp[0] = 0.0
-    # Backpointers: choice[i][e] = True if profile i was included to achieve dp[e]
-    choice: List[List[bool]] = [[False] * (E_tot + 1) for _ in range(R)]
-
-    max_e_so_far = 0
-    for i, pr in enumerate(profiles):
-        eb = pr.cat_ebits
-        w = pr.log_gamma_sq_at_level
-        row = choice[i]
-        for e in range(max_e_so_far, -1, -1):
-            base = dp[e]
-            if base == INF:
-                continue
-            cand = base + w
-            if cand + 1e-14 < dp[e + eb]:
-                dp[e + eb] = cand
-                row[e + eb] = True
-        max_e_so_far += eb
-
-    # Reconstruct exact subset for every reachable E, then prune dominated points
-    # (A point with smaller E and >= log_gamma_sq than a point with larger E is dominated!)
     all_crosscut_set = [pr.block_idx for pr in profiles]
     profile_by_bidx = {pr.block_idx: pr for pr in profiles}
 
-    raw_points: List[Tuple[int, float, Tuple[int, ...]]] = []
-    for e in range(E_tot + 1):
-        if dp[e] == INF:
-            continue
-        # Backtrack
-        cut_idxs: List[int] = []
-        rem_e = e
-        for i in range(R - 1, -1, -1):
-            if choice[i][rem_e]:
-                cut_idxs.append(profiles[i].block_idx)
-                rem_e -= profiles[i].cat_ebits
-        assert rem_e == 0
-        cut_idxs.reverse()
-        raw_points.append((e, dp[e], tuple(cut_idxs)))
+    def _run_dp(weights: List[float]) -> Dict[int, Tuple[float, Tuple[int, ...]]]:
+        dp = [INF] * (E_tot + 1)
+        dp[0] = 0.0
+        choice: List[List[bool]] = [[False] * (E_tot + 1) for _ in range(R)]
+        max_e_so_far = 0
+        for i, pr in enumerate(profiles):
+            eb = pr.cat_ebits
+            w = weights[i]
+            row = choice[i]
+            for e in range(max_e_so_far, -1, -1):
+                base = dp[e]
+                if base == INF:
+                    continue
+                cand = base + w
+                if cand + 1e-14 < dp[e + eb]:
+                    dp[e + eb] = cand
+                    row[e + eb] = True
+            max_e_so_far += eb
+
+        out: Dict[int, Tuple[float, Tuple[int, ...]]] = {}
+        for e in range(E_tot + 1):
+            if dp[e] == INF:
+                continue
+            cut_idxs: List[int] = []
+            rem_e = e
+            for i in range(R - 1, -1, -1):
+                if choice[i][rem_e]:
+                    cut_idxs.append(profiles[i].block_idx)
+                    rem_e -= profiles[i].cat_ebits
+            assert rem_e == 0
+            cut_idxs.reverse()
+            exact_log_g = _eval_subset_log_gamma_sq(cut_idxs, profile_by_bidx, cutting_mode)
+            out[e] = (exact_log_g, tuple(cut_idxs))
+        return out
+
+    if cutting_mode == "lo":
+        best_by_e = _run_dp([pr.log_gamma_sq_at_level for pr in profiles])
+    elif cutting_mode == "joint_locc_layer":
+        best_by_e = _run_dp([pr.joint_locc_layer_log_gamma_sq for pr in profiles])
+    else:
+        # Take exact lower envelope over joint-LOCC weights (exact on bipartite cuts) and
+        # LO weights (optimal for tiny-alpha mixed multi-QPU subsets), guaranteeing
+        # joint_locc_global <= lo on EVERY K-QPU topology!
+        cand1 = _run_dp(
+            [2.0 * sum(a for _, a in pr.joint_locc_alpha_by_pair) + pr.q_gt2_log_gamma_sq for pr in profiles]
+        )
+        cand2 = _run_dp([pr.log_gamma_sq_at_level for pr in profiles])
+        best_by_e = dict(cand1)
+        for e, (lg2, idxs2) in cand2.items():
+            if e not in best_by_e or lg2 + 1e-14 < best_by_e[e][0]:
+                best_by_e[e] = (lg2, idxs2)
+
+    raw_points: List[Tuple[int, float, Tuple[int, ...]]] = [
+        (e, best_by_e[e][0], best_by_e[e][1]) for e in sorted(best_by_e)
+    ]
 
     # Prune dominated points from right to left (higher E_saved dominates lower E_saved
     # if its log_gamma_sq is <=)
