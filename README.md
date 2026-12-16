@@ -45,6 +45,7 @@ It provides a unified structure that makes it easier to:
   - Measurement-Based Quantum Computing (MBQC)
   - Quantum Walks
   - Quantum Cellular Automata (QCA)
+  - Symbolic Hamiltonians (`HamiltonModel` & `hdh.hamilton` — certified hybrid distributed compilation, Qiskit/OpenQASM 3 + native MBQC lowering, and Adaptive RUS)
 - Capability to partition HDHs and evaluate partitions
 
 ---
@@ -119,6 +120,23 @@ hdh = from_qasm('string', qasm)
 
 plot_hdh(hdh)
 ```
+
+### From Symbolic Hamiltonians (`HamiltonModel` & `hdh.hamilton`)
+
+```python
+from hdh.hamilton import HamiltonProc, compile_hamilton_dqc, compute_exact_hybrid_pareto
+from hdh.models.hamilton import HamiltonModel, partition_to_hdh_sets
+from hdh.passes.cut import cost
+
+proc = HamiltonProc.from_pauli_list([("XXII", 0.25), ("IIZZ", 0.125), ("IXXI", 0.25), ("ZIIZ", 0.01)])
+plan = compile_hamilton_dqc(proc, capacities=(2, 2))
+alloc = compute_exact_hybrid_pareto(plan).best_for_budget(max_gamma_sq=100.0)
+
+graph = HamiltonModel.from_hybrid_plan(plan, alloc).build_hdh()
+q_ebits, n_cut_blocks = cost(graph, partition_to_hdh_sets(graph, plan.partition))
+```
+
+See [docs/hamilton.md](docs/hamilton.md) for the full usage guide, multi-backend Qiskit/MBQC/RUS lowering, and benchmarks against `Paulihedral+AutoComm`, `QBX`, `qiskit-addon-cutting`, and circuit-level `HDH`.
 
 ---
 

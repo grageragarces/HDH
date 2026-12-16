@@ -9,9 +9,11 @@ import pytest
 from hdh.hdh import HDH
 from hdh.models import Model
 from hdh.models.circuit import Circuit
+from hdh.models.hamilton import HamiltonModel
 from hdh.models.mbqc import MBQC
 from hdh.models.qca import QCA
 from hdh.models.qw import QW
+from hdh.hamilton import Dyadic, HamiltonProc, compile_hamilton_dqc, compute_exact_hybrid_pareto
 from hdh.passes.cut import compute_cut
 
 
@@ -50,7 +52,43 @@ def _qca():
     return QCA(topology=topology, measurements={"A", "C"}, steps=2)
 
 
-MODELS = {"circuit": _circuit, "mbqc": _mbqc, "qw": _qw, "qca": _qca}
+def _hamilton():
+    proc = HamiltonProc(
+        4,
+        [
+            (Dyadic(1, 2), "XXII"),
+            (Dyadic(1, 3), "IIZZ"),
+            (Dyadic(1, 4), "IXXI"),
+            (Dyadic(1, 5), "IYYI"),
+            (Dyadic(1, 6), "ZIIZ"),
+        ],
+    )
+    return HamiltonModel(proc)
+
+
+def _hamilton_hybrid():
+    proc = HamiltonProc(
+        4,
+        [
+            (Dyadic(1, 2), "XXII"),
+            (Dyadic(1, 3), "IIZZ"),
+            (Dyadic(1, 3), "IXXI"),
+            (Dyadic(1, 7), "ZIIZ"),
+        ],
+    )
+    plan = compile_hamilton_dqc(proc, capacities=(2, 2), optimize_bch=False)
+    alloc = compute_exact_hybrid_pareto(plan, level=None).best_for_budget(100.0)
+    return HamiltonModel.from_hybrid_plan(plan, alloc)
+
+
+MODELS = {
+    "circuit": _circuit,
+    "mbqc": _mbqc,
+    "qw": _qw,
+    "qca": _qca,
+    "hamilton": _hamilton,
+    "hamilton_hybrid": _hamilton_hybrid,
+}
 
 
 @pytest.fixture(params=sorted(MODELS))

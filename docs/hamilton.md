@@ -1,0 +1,178 @@
+# Certified Hybrid Hamiltonian Compilation (`HamiltonModel` & `hdh.hamilton`)
+
+`HDH` supports compiling continuous-time Hamiltonian simulation workloads $U(t) = e^{-2\pi i H t}$ directly at the symbolic Pauli-Hamiltonian level — **before Trotterization freezes the circuit into CNOT ladders**.
+
+Lifting compilation above Trotterization via `hdh.models.hamilton.HamiltonModel` and `hdh.hamilton` unlocks:
+
+- **Symbolic certification (Theorem 32):** Every rewrite, block compression, and schedule reordering is verified equivalent to the input Hamiltonian in $O(L)$ stabilizer-tableau time (up to 64 qubits / 8 QPUs in ~322 ms) without ever constructing $2^N \times 2^N$ matrices.
+- **Accuracy-to-ebit optimization ($E_{\mathrm{tot}}(\varepsilon)$):** Matrix-free 1st- and 2nd-order Coherent $X$-Mask Fréchet BCH scheduling ($r = 0.991\text{--}0.999$) paired with automatic symbolic multi-rate local sub-stepping ($\Delta^*$) reduces Trotter error at **zero extra Bell pairs**.
+- **Exact hybrid quantum + classical allocation:** An exact $O(R \cdot E_{\mathrm{tot}})$ 0-1 Knapsack solver mixes Cat-entangler TeleGates (`EdgeRole.TELEGATE`) on strong cross-cut blocks with $m$-independent $q$-party local-operations (LO) Pauli cutting (`Realisation.PREDICTED`) on weak blocks — natively understood by `hdh.passes.cut.cost`.
+- **Multi-backend verified lowering:** Emits executable **Qiskit / OpenQASM 3** distributed circuits (verified to $< 6\times 10^{-14}$ L2 error), native **`hdh.models.mbqc.MBQC`** graph-state patterns (1 cross-QPU `CZ` edge per Cat-burst, 16-branch proof $9.5\times 10^{-17}$), and certified **$\Pi_k^{\mathrm{meas}}$ Adaptive RUS** schedules.
+
+![Certified Hybrid Hamiltonian Compilation Pipeline inside HDH](img/hamilton/fig0_architecture_pipeline.svg)
+
+---
+
+## Usage Guide
+
+### 1. Define a Symbolic Hamiltonian (Pauli List or Qiskit `SparsePauliOp`)
+
+```python
+from qiskit.quantum_info import SparsePauliOp
+from hdh.hamilton import Dyadic, HamiltonProc
+
+# Option A: From (pauli_string, float_coeff) pairs
+proc = HamiltonProc.from_pauli_list([
+    ("XXII", 0.50),   # strong local bond on QPU 0
+    ("YYII", 0.50),
+    ("IIXX", 0.50),   # strong local bond on QPU 1
+    ("IIZZ", 0.50),
+    ("IXXI", 0.25),   # strong cross-QPU coupling (stays entangled via TeleGate)
+    ("IYYI", 0.25),   # forms a 2-ebit KAK Bell-merged bond with IXXI
+    ("ZIIZ", 0.015),  # weak cross-QPU coupling (moved to 0-ebit LO cutting)
+    ("YIIY", 0.010),  # weak cross-QPU coupling (moved to 0-ebit LO cutting)
+])
+
+# Option B: Directly from a Qiskit SparsePauliOp (automatically maps q0..q{n-1} to HDH wires)
+qiskit_op = SparsePauliOp.from_list([("IIXX", 0.25), ("ZZII", 0.125), ("IXXI", 0.25)])
+proc_from_qiskit = HamiltonProc.from_qiskit_sparse_pauli_op(qiskit_op)
+```
+
+### 2. Compile with Strict QPU Capacities & Formal Certification
+
+Use `compile_hamilton_dqc` to normalize the Hamiltonian (canceling opposite cross-cut terms), partition qubits under hard QPU capacities, compress cross-cut blocks (KAK Bell bonds, $\mathbb{F}_2$ symplectic commuting cliques, and $k$-local Cat-bursts), optimize block ordering, and select multi-rate local sub-stepping depth $\Delta^*$:
+
+```python
+from hdh.hamilton import compile_hamilton_dqc
+
+# bch_order=1 targets 1st-order Lie-Trotter; bch_order=2 targets 2nd-order symmetric Strang
+plan = compile_hamilton_dqc(
+    proc,
+    capacities=(2, 2),
+    optimize_bch=True,
+    bch_order=2,
+)
+
+assert plan.certified_equiv  # Formal Theorem 32 symbolic equivalence check
+print("Partition:", plan.partition.assignment)
+print("Pure-entanglement ebits/step:", plan.cat_ebits_per_step)
+print("Auto multi-rate Delta* (O1, O2):", plan.multirate_o1["delta_star"], plan.multirate_o2["delta_star"])
+```
+
+### 3. Exact 0-1 Knapsack Hybrid Allocation & Native `HamiltonModel` Export
+
+Compute the exact `(remaining_cat_ebits, Gamma^2)` Pareto frontier valid uniformly for **all** Trotter halving depths $m \ge 0$, pick the optimal allocation for your sampling budget $\Gamma_{\max}^2$, and export to a native `HDH` hypergraph:
+
+```python
+from hdh.hamilton import compute_exact_hybrid_pareto
+from hdh.models.hamilton import HamiltonModel, partition_to_hdh_sets
+from hdh.passes.cut import cost
+
+frontier = compute_exact_hybrid_pareto(plan, level=None)
+alloc = frontier.best_for_budget(max_gamma_sq=100.0)
+
+# Build native HDH encoding TeleGate quantum edges + Realisation.PREDICTED classical QPD cut edges
+graph = HamiltonModel.from_hybrid_plan(plan, alloc).build_hdh()
+qpu_sets = partition_to_hdh_sets(graph, plan.partition)
+
+q_ebits, n_cut_blocks = cost(graph, qpu_sets)
+assert q_ebits == alloc.remaining_cat_ebits
+assert n_cut_blocks == len(alloc.cut_block_indices)
+print(f"Hybrid HDH cut: {q_ebits} Bell pairs/step + {n_cut_blocks} LO-cut blocks (Gamma^2={alloc.gamma_sq:.2f})")
+```
+
+### 4. Lower to Executable Backends (Qiskit/OpenQASM 3, Native MBQC, and Adaptive RUS)
+
+```python
+from qiskit import qasm3
+from hdh.hamilton import (
+    emit_distributed_trotter_step,
+    emit_mbqc_trotter_step,
+    evaluate_noisy_rus_crossover,
+    evaluate_plan_rus_vs_cat_vs_hybrid,
+    mbqc_wire_partitions_for_hdh,
+    verify_emitted_trotter_step_unitary,
+)
+
+# A. Qiskit / OpenQASM 3 distributed circuit (explicit Bell ancillas + dynamic if_test feed-forward)
+em_qiskit = emit_distributed_trotter_step(plan, level=2, allocation=alloc, dynamic_feedforward=True)
+qasm_str = qasm3.dumps(em_qiskit.circuit)
+assert em_qiskit.bell_pairs_consumed == alloc.remaining_cat_ebits
+
+# Verify pure-entanglement unitary exactness (< 1e-12 L2 error & exact ancilla disentanglement)
+verif = verify_emitted_trotter_step_unitary(plan, level=2)
+assert verif["state_l2_error"] < 1e-12
+
+# B. Native hdh.models.mbqc.MBQC phase-gadget graph state (strictly 1 cross-QPU CZ per Cat-burst)
+em_mbqc = emit_mbqc_trotter_step(plan, allocation=alloc)
+mbqc_hdh = em_mbqc.mbqc.build_hdh()
+q_cz, _ = cost(mbqc_hdh, mbqc_wire_partitions_for_hdh(mbqc_hdh, em_mbqc, plan.partition.n_qpus))
+assert q_cz == em_mbqc.cross_qpu_cz_edges == alloc.remaining_cat_ebits
+
+# C. Certified Pi_k^meas Adaptive RUS vs. Fixed-Cat scaling & noisy-link hardware crossover
+rus_sweep = evaluate_plan_rus_vs_cat_vs_hybrid(plan, levels=(0, 2, 4, 6, 8), max_gamma_sq=100.0)
+noisy_cross = evaluate_noisy_rus_crossover(plan, fidelities=(0.99, 0.995, 0.999), levels=(0, 2, 4, 6, 8))
+```
+
+---
+
+## Benchmarks Against State-of-the-Art Baselines
+
+All benchmarks below were evaluated on ab-initio STO-3G molecules (audited to $<3.5\times 10^{-7}\text{ Ha}$ against `PySCF 2.15.0`), external `PySCF 2.15.0` beyond-STO-3G 16q–20q active spaces, and 16q–64q lattice models. Every compiled plan passes Theorem 32 certification and matches live `hdh.passes.cut.cost` and emitted Qiskit / MBQC circuit counts to the exact Bell pair or `CZ` edge.
+
+### 1. Beating `Paulihedral+AutoComm` on Total Bell Pairs to Physical Accuracy $E_{\mathrm{tot}}(\varepsilon)$
+
+Optimizing raw ebits per step hides Trotter accuracy losses (naive localized `PH+AC` degrades 1st-order error by $1.6\text{--}1.9\times$). Measured by **total verified Bell pairs $E_{\mathrm{tot}} = E_{\mathrm{prep}} + E_{\mathrm{Trotter}}$ to hit fixed exact `expm` accuracy $\varepsilon$**, `HDH` beats median and best-of-10 `PH+AC` decisively even with **zero cutting**, and achieves up to **$9.8\times$ fewer Bell pairs** with hybrid allocation:
+
+| Benchmark | Auto ($\Delta^*_{O1},\Delta^*_{O2}$) | O1 Gain vs. PH+AC (med / best) | O2 Gain vs. PH+AC (med / best) | $E_{\mathrm{tot}}$ ($\varepsilon \le 0.01$, O2) |
+|---|---|---|---|---|
+| $\mathrm{H}_4$ 8q Löwdin ($t=1/4$, exact `expm`) | (1, 1) | **2.65× / 2.06×** | **4.62× / 4.05×** | **136** vs. 264 (0 cut) |
+| $\mathrm{H}_4$ 8q CutOpt ($t=1/4$, exact `expm`) | (1, 2) | **2.49× / 2.15×** | **3.91× / 3.40×** | **100** (0 cut) / **36** (Hybrid, **9.8× vs. Can**) |
+| $\mathrm{H}_4$ 8q Canonical (`bch_order=2`, $\Delta^*=0$) | (0, 0) | — | **1.89× / 1.60×** | Same ebits (`0.0257 → 0.0110`) |
+| $\mathrm{H}_6$ 12q Löwdin (3 QPU, exact statevector) | (1, 1) | **2.98× / 2.78×** | **5.11× / 4.71×** | 0 extra ebits |
+| $\mathrm{LiH}$ 12q CutOpt (exact statevector) | (4, 3) | **5.60× / 4.33×** | **10.64× / 10.03×** | 0 extra ebits |
+| $\mathrm{BeH}_2$ 14q Löwdin (exact statevector) | (3, 2) | **3.52× / 3.18×** | **8.91× / 7.69×** | 0 extra ebits |
+| $\mathrm{H}_2\mathrm{O}$ 14q Löwdin (exact statevector) | (4, 3) | **5.20× / 4.67×** | **10.72× / 9.87×** | 0 extra ebits |
+
+![Exact Trotter error vs total verified Bell pairs on H4](img/hamilton/fig7_ebits_to_accuracy.svg)
+
+### 2. Beating Both Pure Entanglement and Official `qiskit-addon-cutting` on Noisy Links
+
+On ab-initio 8q $\mathrm{H}_4$ (Löwdin, $t=1/4$, exact $256\times 256$ density-matrix simulation at $N=10^5$ shots):
+
+- **Pure entanglement ($e=32$/step):** Collapses to state fidelity **`0.2178`** at $F=0.99, m=2$ (128 noisy Bell pairs).
+- **Pure circuit cutting (official `qiskit-addon-cutting 0.10.1`):** Cutting all 232 cross-QPU `CX` gates/step incurs $\Gamma^2 = 10^{221.4}$ at $m=0$ and **$10^{885.5}$** at $m=2$ (even optimal Hamiltonian cutting requires $\Gamma^2 \approx 2.9\times 10^9$).
+- **`HDH` Exact Knapsack Hybrid:** Holds $\Gamma^2 \le 100$ uniformly for all $m \ge 0$ (`32 → 12` ebits/step at $t=1/4$) and at the noisy-optimal point ($e=8$) lifts 8q $\mathrm{H}_4$ state fidelity by **`+40.2 to +44.8` percentage points** (`0.2178 → 0.6659`, **`2.21×` lower fidelity RMSE**, **`1.45×` lower energy RMSE**).
+
+![Hybrid Knapsack ablation and 8q exact noisy validation](img/hamilton/fig5_localized_hybrid_pareto.svg)
+
+### 3. Beating 2-Local `QBX`, Circuit-Level `HDH`, and External `PySCF 2.15.0` 16q–20q Workloads
+
+Because `89–94%` of cross-cut molecular Pauli terms exceed 2-local, 2-local `QBX` falls back to CNOT ladders, whereas `HamiltonModel` shrinks live `HDH` hypergraphs by **`23–125×`** and lowers cut cost by **`66–94%`** relative to circuit-level `hdh.Circuit`:
+
+| Workload ($K \times C$) | Basis / Source | Can `QBX` (2-local) | Can `HDH` (Pure) | `CutOpt` Hybrid ($\Gamma^2 \le 100$) | Reduction vs. `QBX` | $E_{\mathrm{prep}}$ |
+|---|---|---|---|---|---|---|
+| $\mathrm{H}_4$ (8q, $2\times 4$) | STO-3G | 284 | 44 | **11** | **−96.1%** | 8 |
+| $\mathrm{H}_6$ (12q, $3\times 4$) | STO-3G | 2436 | 1012 | **31** | **−98.7%** | 20 |
+| $\mathrm{LiH}$ (12q, $2\times 6$) | STO-3G | 718 | 34 | **16** | **−97.8%** | 8 |
+| $\mathrm{H}_2\mathrm{O}$ (14q, $2\times 7$) | STO-3G | 1527 | 73 | **42** | **−97.2%** | 14 |
+| $\mathrm{H}_4$ (16q, $2\times 8$) | **`PySCF` 6-31G** | 2776 | 128 | **24** | **−99.1%** | 8 |
+| $\mathrm{H}_8$ (16q, $4\times 4$) | `PySCF` STO-3G | 8272 | 3796 | **73** | **−99.1%** | 40 |
+| $\mathrm{LiH}$ AS (16q, $2\times 8$) | **`PySCF` 6-31G** | 456 | 44 | **24** | **−94.7%** | 4 |
+| $\mathrm{N}_2$ (20q, $2\times 10$) | `PySCF` STO-3G | 1850 | 124 | **36** | **−98.1%** | 20 |
+
+![Comparison vs QBX and circuit-level HDH](img/hamilton/fig2_ebits_and_hdh_comparison.svg)
+
+### 4. Deep-$m$ Adaptive RUS & Noisy Photonic Link Crossover
+
+At deep halving depth $m=8$ ($256$ steps), certified $\Pi_k^{\mathrm{meas}}$ Adaptive RUS reduces ideal expected ebits by **`28.7–108.2×`** vs. Fixed-Cat (`13,824 → 127.8` on 12q $\mathrm{H}_6$). Under noisy photonic links, **native weak-entanglement links** (error $\propto H_2(\sin^2\alpha)$) overtake Hybrid-Cat at $m^* = 2\text{--}3$ (retaining **`11.9×` higher survival** on 12q $\mathrm{H}_6$ at $m=6, F=0.999$: `0.845 vs 0.071`), whereas naively consuming full noisy Bell pairs per RUS attempt (**Bell-converted RUS**) performs strictly worse than Hybrid-Cat at every $m$:
+
+![PySCF 16q-20q validation and noisy RUS hardware crossover](img/hamilton/fig9_reviewer_hardening.svg)
+
+---
+
+## Scope and Honest Limitations
+
+- **Compact canonical 2nd-order scheduling:** Pass `bch_order=2` to `compile_hamilton_dqc` when targeting 2nd-order symmetric Strang on compact canonical Hamiltonians where $\Delta^*_{O2} = 0$.
+- **Hybrid + RUS vs. Pure RUS:** On `CutOpt` inputs, Hybrid Knapsack adds a modest `0.5–3.9%` further saving below Pure Adaptive RUS (compared to `20–52%` on Fixed-Cat hardware) because Adaptive RUS already scales linearly with small weak-block $\ell_1$ norms.
+- **Photonic link requirement for RUS:** Adaptive RUS requires native weak-entanglement (or Procrustean) link generation; on fixed-fidelity Bell-pair links without weak-state support, use Hybrid-Cat (`emit_distributed_trotter_step` / `emit_mbqc_trotter_step`).

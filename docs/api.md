@@ -24,6 +24,22 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.models.qw.QW
 
+::: hdh.models.hamilton.HamiltonModel
+
+## Hamiltonian Compilation
+
+::: hdh.hamilton.pauli.HamiltonProc
+
+::: hdh.hamilton.compiler.compile_hamilton_dqc
+
+::: hdh.hamilton.hybrid.compute_exact_hybrid_pareto
+
+::: hdh.hamilton.emitter.emit_distributed_trotter_step
+
+::: hdh.hamilton.mbqc_emitter.emit_mbqc_trotter_step
+
+::: hdh.hamilton.rus.evaluate_plan_rus_vs_cat_vs_hybrid
+
 ## Visualization
 
 ::: hdh.visualize.plot_hdh
