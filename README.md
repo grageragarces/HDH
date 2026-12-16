@@ -60,12 +60,12 @@ Qiskit conversion works out of the box. Cirq, PennyLane, Amazon Braket, and
 the KaHyPar/METIS partitioners are optional and installed via extras:
 
 ```bash
-pip install hdh[cirq]        # Cirq conversion (needs Python >=3.11)
-pip install hdh[pennylane]   # PennyLane conversion (needs Python >=3.11)
-pip install hdh[braket]      # Amazon Braket conversion (needs Python >=3.11)
-pip install hdh[kahypar]     # KaHyPar-based partitioning
-pip install hdh[metis]       # METIS-based partitioning (metis_telegate)
-pip install hdh[all]         # everything above (needs Python >=3.11)
+pip install 'hdh[cirq]'        # Cirq conversion (needs Python >=3.11)
+pip install 'hdh[pennylane]'   # PennyLane conversion (needs Python >=3.11)
+pip install 'hdh[braket]'      # Amazon Braket conversion (needs Python >=3.11)
+pip install 'hdh[kahypar]'     # KaHyPar-based partitioning
+pip install 'hdh[metis]'       # METIS-based partitioning (metis_telegate)
+pip install 'hdh[all]'         # everything above (needs Python >=3.11)
 ```
 
 Tested against Cirq 1.7, PennyLane 0.45, and amazon-braket-sdk 1.125 — all
