@@ -343,6 +343,35 @@ print(qc_reconstructed.draw())
 
 Gate parameters (angles for ``rx``, ``ry``, ``rz`` etc.) are stored on the HDH by ``from_qiskit`` and restored by ``to_qiskit``. An HDH built by hand without parameters reconstructs them as 0.
 
+### Hamiltonians (`HamiltonModel` & `hdh.hamilton`)
+
+Continuous-time Hamiltonian simulation $U(t) = e^{-2\pi i H t}$ can be represented directly at the symbolic Pauli-Hamiltonian level using `HamiltonModel` (`hdh.models.hamilton`) and the certified distributed compiler in `hdh.hamilton`. Rather than lowering to CNOT ladders before partitioning, each $k$-local Pauli term or compressed cross-cut block becomes a compact hyperedge carrying exact TeleGate Bell-pair weights (`EdgeRole.TELEGATE`) or quasiprobabilistically cut local-operation correlations (`Realisation.PREDICTED`):
+
+```python
+from hdh.hamilton import (
+    Dyadic,
+    HamiltonProc,
+    compile_hamilton_dqc,
+    compute_exact_hybrid_pareto,
+    emit_distributed_trotter_step,
+    emit_mbqc_trotter_step,
+)
+from hdh.models.hamilton import HamiltonModel, partition_to_hdh_sets
+from hdh.passes.cut import cost
+
+proc = HamiltonProc.from_pauli_list([("XXII", 0.25), ("IIZZ", 0.125), ("IXXI", 0.25), ("ZIIZ", 0.01)])
+plan = compile_hamilton_dqc(proc, capacities=(2, 2))
+alloc = compute_exact_hybrid_pareto(plan).best_for_budget(max_gamma_sq=100.0)
+
+graph = HamiltonModel.from_hybrid_plan(plan, alloc).build_hdh()
+q_ebits, n_cut_blocks = cost(graph, partition_to_hdh_sets(graph, plan.partition))
+
+qiskit_out = emit_distributed_trotter_step(plan, level=2, allocation=alloc)
+mbqc_out = emit_mbqc_trotter_step(plan, allocation=alloc)
+```
+
+---
+
 # Make your own instruction set
 
 Beyond the given models and converters, you can also make your own model class by defining the desired HDH motif construction.
