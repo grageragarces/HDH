@@ -603,9 +603,9 @@ def emit_distributed_trotter_step(
     """Lower ONE Trotter step of a compiled plan (pure entanglement or hybrid)
     into a concrete, executable distributed Qiskit QuantumCircuit.
 
-    - If `allocation` is provided, blocks in `allocation.cut_block_indices` are omitted from
-      the entangled quantum link schedule (simulated via strictly-LO per-QPU QPD circuits
-      using `emit_hybrid_qpd_sample_circuit`).
+    - If `allocation` is provided, blocks in `allocation.cut_block_indices` are omitted, so the
+      circuit alone does not implement the full step. The QPD circuits that would replace them
+      are not emitted; `simulate_noisy_hybrid_schedule` estimates the result of a hybrid run.
     - If `dynamic_feedforward=True`, emits real hardware mid-circuit `measure` + `if_test` + `reset`
       (exportable to OpenQASM 3).
     - If `dynamic_feedforward=False`, emits the exact deferred-measurement unitary equivalent
