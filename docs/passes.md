@@ -46,6 +46,34 @@ If unassigned nodes remain after all bins have been instantiated, the algorithm 
 
 Because the slot budget is maintained throughout, a node can only be left unplaced when the instance admits no assignment at all — that is, when `k × cap` is smaller than the number of distinct qubits in the workload. Rather than return a partial partition, which would silently under-report the cut cost, `compute_cut` raises `RuntimeError` in that case.
 
+#### Devices of different sizes and network distances
+
+`cap` is either one number shared by every device, or a list with one capacity per device. With unequal capacities, the number of available slots is their sum instead of `k × cap`, and the largest device is filled first.
+
+By default all devices count as neighbours. If some are further apart than others, pass `dist`, a `k × k` matrix of distances such as the number of hops between devices:
+
+```python
+from hdh.models.circuit import Circuit
+from hdh.passes.cut import compute_cut, partition_logical_qubit_size
+
+circuit = Circuit()
+for q in range(8):
+    circuit.add_instruction("cx", [q, q + 1])
+hdh = circuit.build_hdh()
+
+# Three devices with 4, 3 and 2 qubits, connected in a line: 0 - 1 - 2
+distances = [[0, 1, 2],
+             [1, 0, 1],
+             [2, 1, 0]]
+
+partitions, cut_cost = compute_cut(hdh, k=3, cap=[4, 3, 2], dist=distances)
+print(partition_logical_qubit_size(hdh, partitions))  # [4, 3, 2]
+```
+
+Cuts between distant devices then cost more. `compute_cut` tries several orders of filling the devices and keeps the partition with the lowest distance-weighted cost. The returned cost is still the plain number of cut hyperedges, so it can be compared with partitions made without `dist`.
+
+`kahypar_cutter` also accepts one capacity per device, but not `dist`.
+
 ---
 
 ### Worked Example
@@ -198,8 +226,8 @@ Two versions are included (qubit and node based):
 * Vertices are *logical qubits*.
 * Each HDH hyperedge contributes a hyperedge over the qubits that appear in it.
 * KaHyPar then runs its multilevel hypergraph partitioning pipeline (coarsening → initial partition → refinement), configured by an INI file (e.g., `km1_kKaHyPar_sea20.ini`).
-* Capacity is expressed as a *balance constraint* via KaHyPar’s `epsilon` (derived from `cap` relative to the ideal target size `n/k`). 
-* This means the partitioner primarily “knows” about **balancing qubit counts**; it does not model HDH-specific capacity nuances (for example, heterogeneous per-QPU capacities, or time-expanded node effects), and any “capacity” notion lives inside the balance constraint.
+* With a single `cap`, capacity is expressed as a *balance constraint* via KaHyPar’s `epsilon` (derived from `cap` relative to the ideal target size `n/k`). With one capacity per device, each becomes the maximum weight of its block.
+* This means the partitioner primarily “knows” about **balancing qubit counts**; it does not model HDH-specific capacity nuances (for example, time-expanded node effects), and any “capacity” notion lives inside the balance constraint.
 
 **`kahypar_cutter_nodebalanced`:**
 

@@ -46,7 +46,8 @@ It provides a unified structure that makes it easier to:
   - Quantum Walks
   - Quantum Cellular Automata (QCA)
   - Symbolic Hamiltonians (`HamiltonModel` & `hdh.hamilton` — certified hybrid distributed compilation, Qiskit/OpenQASM 3 + native MBQC lowering, and Adaptive RUS)
-- Capability to partition HDHs and evaluate partitions
+- Partitioning of HDHs across devices of equal or different sizes, and evaluation of the partitions
+- Conversion of partitioned circuits into runnable distributed Qiskit circuits, with noisy simulation of the links between devices
 
 ---
 
