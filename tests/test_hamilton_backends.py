@@ -9,16 +9,21 @@ from qiskit import qasm3
 from hdh.models.base import Model
 from hdh.passes.cut import cost as hdh_cut_cost
 from hdh.hamilton import (
+    BlockMPS,
     Dyadic,
     HamiltonProc,
     Partition,
     binary_entropy,
+    block_mps_canonicalize_and_entropies,
+    block_mps_l2_error_up_to_phase,
     compile_hamilton_dqc,
     compute_exact_hybrid_pareto,
     emit_distributed_trotter_step,
     emit_mbqc_trotter_step,
     evaluate_noisy_rus_crossover,
     evaluate_plan_rus_vs_cat_vs_hybrid,
+    evolve_multirate_block_mps,
+    evolve_trotter_block_mps,
     exact_multirate_unitary,
     exact_statevector_evolution,
     mbqc_wire_partitions_for_hdh,
@@ -270,3 +275,47 @@ class TestBitwiseStatevectorPropagator:
         psi_o2 = trotter_o2_statevector(proc, psi0, r=4)
         assert abs(np.linalg.norm(psi_ex) - 1.0) < 1e-12
         assert statevector_error_up_to_phase(psi_o2, psi_ex) < 0.2
+
+    def test_qpu_aligned_block_mps_exact_and_entanglement(self):
+        # 6-qubit 3-QPU (2x2x2) workload with intra-QPU, 2-QPU, and 3-QPU long-range k-local terms
+        proc = HamiltonProc(
+            6,
+            [
+                (Dyadic(1, 3), "XXIIII"),
+                (Dyadic(1, 3), "IIYYII"),
+                (Dyadic(1, 3), "IIIIZZ"),
+                (Dyadic(1, 5), "IXXIII"),
+                (Dyadic(1, 5), "IIIYYI"),
+                (Dyadic(1, 6), "XIZIYI"),
+            ],
+        )
+        part = Partition((0, 0, 1, 1, 2, 2))
+        plan = compile_hamilton_dqc(proc, capacities=(2, 2, 2), partition=part, optimize_bch=False)
+
+        mps0 = BlockMPS.from_product_state(part, probe_seed=42, mode="hf_excited")
+        psi0 = mps0.to_statevector()
+
+        mps_o1 = evolve_trotter_block_mps(plan.scheduled_proc, mps0, r=2, order=1, max_chi=32)
+        mps_o2 = evolve_trotter_block_mps(plan.scheduled_proc, mps0, r=2, order=2, max_chi=32)
+        mps_mr = evolve_multirate_block_mps(
+            plan.h_loc, plan.h_cut, mps0, r_cut=2, delta=1, order=2, max_chi=32
+        )
+
+        psi_o1 = trotter_o1_statevector(plan.scheduled_proc, psi0, r=2)
+        psi_o2 = trotter_o2_statevector(plan.scheduled_proc, psi0, r=2)
+        psi_mr = multirate_o2_statevector(plan.h_loc, plan.h_cut, psi0, r_cut=2, delta=1)
+
+        assert statevector_error_up_to_phase(mps_o1.to_statevector(), psi_o1) < 1e-12
+        assert statevector_error_up_to_phase(mps_o2.to_statevector(), psi_o2) < 1e-12
+        assert statevector_error_up_to_phase(mps_mr.to_statevector(), psi_mr) < 1e-12
+
+        # Exact O(K d chi^3) Block-MPS inner product matches full statevector L2 distance
+        d_mps = block_mps_l2_error_up_to_phase(mps_o1, mps_o2)
+        d_sv = statevector_error_up_to_phase(psi_o1, psi_o2)
+        assert abs(d_mps - d_sv) < 1e-12
+
+        # Canonical Schmidt entropies across the 2 inter-QPU cuts are non-negative and bounded
+        ent = block_mps_canonicalize_and_entropies(mps_o2)
+        assert len(ent["inter_qpu_entropies_ebits"]) == 2
+        assert ent["sum_inter_qpu_entropy_ebits"] > 0.0
+        assert ent["sum_inter_qpu_entropy_ebits"] < 2.0

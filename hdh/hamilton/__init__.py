@@ -96,6 +96,14 @@ from .statevector import (
     multirate_o2_statevector,
     statevector_error_up_to_phase,
 )
+from .block_mps import (
+    BlockMPS,
+    block_mps_inner_product,
+    block_mps_l2_error_up_to_phase,
+    block_mps_canonicalize_and_entropies,
+    evolve_trotter_block_mps,
+    evolve_multirate_block_mps,
+)
 
 __all__ = [
     "Dyadic",
@@ -166,4 +174,10 @@ __all__ = [
     "multirate_o1_statevector",
     "multirate_o2_statevector",
     "statevector_error_up_to_phase",
+    "BlockMPS",
+    "block_mps_inner_product",
+    "block_mps_l2_error_up_to_phase",
+    "block_mps_canonicalize_and_entropies",
+    "evolve_trotter_block_mps",
+    "evolve_multirate_block_mps",
 ]
