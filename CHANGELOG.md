@@ -9,6 +9,9 @@
 - `DistributedCircuit.noise_model` builds a Qiskit Aer noise model with separate
   noise levels for the links between devices and for the devices themselves
   (#43). It needs the new `aer` extra: `pip install 'hdh[aer]'`.
+- `compute_cut` and `kahypar_cutter` accept one capacity per device, for devices
+  of different sizes. `compute_cut` also takes a matrix of network distances
+  (`dist`) and then avoids cuts between distant devices.
 
 ### Fixed
 

@@ -72,7 +72,7 @@ _DEFAULT_KAHYPAR_CONFIG = os.path.join(
 def kahypar_cutter(
     hdh,
     k: int,
-    cap: int,
+    cap,
     *,
     seed: int = 0,
     config_path: Optional[str] = None,
@@ -86,7 +86,7 @@ def kahypar_cutter(
 
     Args:
         k: Number of devices.
-        cap: Qubits per device.
+        cap: Qubits per device: one int for all of them, or one per device.
         seed: Passed to KaHyPar when supported.
         config_path: KaHyPar INI file; defaults to the bundled one.
         suppress_output: Silence KaHyPar's output.
@@ -135,16 +135,23 @@ def kahypar_cutter(
     if k > n:
         raise ValueError(f"k={k} cannot exceed number of qubits n={n} for kahypar_cutter")
 
-    if cap <= 0:
+    caps = _normalise_caps(cap, k)
+    heterogeneous = len(set(caps)) > 1
+    if min(caps) <= 0:
         raise ValueError("cap must be >= 1 (capacity = max unique qubits per partition)")
 
-    # If cap is too small to ever fit an even split, fail early.
-    min_required = (n + k - 1) // k
-    if cap < min_required:
-        raise ValueError(
-            f"cap={cap} is too small for n={n}, k={k}. "
-            f"Need at least ceil(n/k)={min_required} to be feasible."
-        )
+    if heterogeneous:
+        if sum(caps) < n:
+            raise ValueError(f"cap={caps} is too small for n={n}: total capacity is below n.")
+    else:
+        cap = caps[0]
+        # If cap is too small to ever fit an even split, fail early.
+        min_required = (n + k - 1) // k
+        if cap < min_required:
+            raise ValueError(
+                f"cap={cap} is too small for n={n}, k={k}. "
+                f"Need at least ceil(n/k)={min_required} to be feasible."
+            )
 
     q_to_vid = {q: i for i, q in enumerate(qubit_list)}
 
@@ -192,14 +199,17 @@ def kahypar_cutter(
                 "Pass `config_path=...` (e.g. a KaHyPar .ini file)."
             )
 
-    # Balance: ensure max block size <= cap.
-    target = n / float(k)
-    epsilon = max(0.0, (cap / target) - 1.0)
-
     context = kahypar.Context()
     context.loadINIconfiguration(str(config_path))
     context.setK(k)
-    context.setEpsilon(epsilon)
+    if heterogeneous:
+        # Per-block maximum weights; each qubit has weight 1.
+        context.setCustomTargetBlockWeights(list(caps))
+        context.setEpsilon(0.0)
+    else:
+        # Balance: ensure max block size <= cap.
+        target = n / float(k)
+        context.setEpsilon(max(0.0, (cap / target) - 1.0))
 
     # Some builds support setting a seed.
     if hasattr(context, "setSeed"):
@@ -432,11 +442,76 @@ def _push_next_valid_neighbors(hdh, node: str, frontier: List[Tuple[int, int, st
                 counter[0] += 1
 
 
+def _normalise_caps(cap, k: int) -> List[int]:
+    """Per-device capacities from an int (shared) or a length-k sequence."""
+    if isinstance(cap, int):
+        return [cap] * k
+    caps = [int(c) for c in cap]
+    if len(caps) != k:
+        raise ValueError(f"cap has {len(caps)} entries but k={k}")
+    return caps
+
+
+def _device_order(caps: List[int], dist=None) -> List[int]:
+    """Order in which bins are opened.
+
+    Bins are filled with temporally contiguous chunks of the computation, so
+    most cut hyperedges join consecutive bins. The order therefore follows a
+    walk through the network: start at the most peripheral device (largest
+    eccentricity; ties: larger capacity, lower index) and always open the
+    unused device closest to the last one opened (ties: larger capacity,
+    lower index). Without a topology all devices are adjacent, so this
+    reduces to largest capacity first; identical devices with no topology
+    keep the sequential order 0..k-1, so results for that case are unchanged.
+    """
+    k = len(caps)
+    if dist is None and len(set(caps)) <= 1:
+        return list(range(k))
+    d = dist if dist is not None else [[0 if a == b else 1 for b in range(k)] for a in range(k)]
+    first = min(range(k), key=lambda a: (-max(d[a]), -caps[a], a))
+    order, left = [first], set(range(k)) - {first}
+    while left:
+        nxt = min(left, key=lambda b: (d[order[-1]][b], -caps[b], b))
+        order.append(nxt)
+        left.discard(nxt)
+    return order
+
+
+def _walk_order(caps: List[int], dist, start: int) -> List[int]:
+    """Walk through the network from `start`, always moving to the unused
+    device closest to the last one (ties: larger capacity, lower index)."""
+    order, left = [start], set(range(len(caps))) - {start}
+    while left:
+        nxt = min(left, key=lambda b: (dist[order[-1]][b], -caps[b], b))
+        order.append(nxt)
+        left.discard(nxt)
+    return order
+
+
+def _distance_weighted_cost(hdh, partitions: List[Set[str]], dist) -> float:
+    """Sum over hyperedges of weight x sum of pairwise device distances, with
+    weight 10 for quantum and 1 for classical hyperedges."""
+    where = {v: i for i, part in enumerate(partitions) for v in part}
+    total = 0.0
+    for edge in hdh.C:
+        devs = {where[v] for v in edge if v in where}
+        if len(devs) > 1:
+            total += (10 if hdh.tau.get(edge, "q") == "q" else 1) * _pair_distance(devs, dist)
+    return total
+
+
+def _pair_distance(parts: Set[int], dist) -> float:
+    """Sum of distances over unordered pairs of the given devices."""
+    ps = sorted(parts)
+    return sum(dist[a][b] for i, a in enumerate(ps) for b in ps[i + 1:])
+
+
 def _compute_delta_cost_simple(node: str, 
                                 bin_idx: int, 
                                 partitions: List[Set[str]],
                                 inc: Incidence,
-                                pins: Pins) -> int:
+                                pins: Pins,
+                                dist=None) -> int:
     """
     Compute delta cost of adding node to bin_idx.
     
@@ -463,6 +538,11 @@ def _compute_delta_cost_simple(node: str,
         future_parts = current_parts.copy()
         future_parts.add(bin_idx)
         
+        if dist is not None:
+            # Distance-weighted cut: sum over device pairs touched by the edge.
+            delta += _pair_distance(future_parts, dist) - _pair_distance(current_parts, dist)
+            continue
+
         was_cut = len(current_parts) > 1
         will_be_cut = len(future_parts) > 1
         
@@ -485,7 +565,8 @@ def _select_best_from_frontier_with_rejected(frontier: List[Tuple[int, int, str]
                                               pins: Pins,
                                               beam_k: int = 3,
                                               partition_qubits: Optional[List[Set[str]]] = None,
-                                              hdh_graph=None) -> Optional[str]:
+                                              hdh_graph=None,
+                                              dist=None) -> Optional[str]:
     """
     Select next node from frontier using delta cost awareness, excluding rejected nodes.
     
@@ -532,7 +613,7 @@ def _select_best_from_frontier_with_rejected(frontier: List[Tuple[int, int, str]
     # Tie-breaking: prefer same-qubit (already in bin), then earlier time
     scored = []
     for node in candidates:
-        delta = _compute_delta_cost_simple(node, bin_idx, partitions, inc, pins)
+        delta = _compute_delta_cost_simple(node, bin_idx, partitions, inc, pins, dist)
         node_qubit = _qubit_of(hdh_graph, node) if hdh_graph is not None else None
         # 0 = qubit already in bin (preferred), 1 = new qubit
         qubit_in_bin = 0 if (partition_qubits is not None and node_qubit is not None
@@ -573,14 +654,16 @@ def _compute_cut_cost(hdh, node_assignment: Dict[str, int]) -> int:
     return cut_count
 
 
-def compute_cut(hdh_graph, k: int, cap: int, *,
+def compute_cut(hdh_graph, k: int, cap, *,
+                dist=None,
                 beam_k: int = 3,
                 backtrack_window: int = 0,
                 polish_1swap_budget: int = 0,
                 restarts: int = 1,
                 reserve_frac: float = 0.08,
                 predictive_reject: bool = True,
-                seed: int = 0) -> Tuple[List[Set[str]], int]:
+                seed: int = 0,
+                _order: Optional[List[int]] = None) -> Tuple[List[Set[str]], int]:
     """Capacity-aware greedy partitioner: split an HDH across `k` devices of
     `cap` qubits each, minimising cut hyperedges.
 
@@ -589,13 +672,18 @@ def compute_cut(hdh_graph, k: int, cap: int, *,
     Capacity counts distinct quantum wires per device, and a split qubit uses
     a slot on each device it touches, so splits are only made while enough
     slots remain for every qubit not yet placed. This guarantees a complete
-    assignment whenever ``k * cap >= n_qubits``. The remaining keyword
+    assignment whenever the devices have enough qubits in total. The remaining keyword
     arguments are accepted for backwards compatibility and ignored.
 
     Args:
         hdh_graph: The HDH to partition.
         k: Number of devices.
-        cap: Qubits per device.
+        cap: Qubits per device: one int for all of them, or one per device.
+        dist: Optional ``k`` x ``k`` matrix of distances between devices, e.g.
+            hops in the network. Cuts between distant devices then cost more:
+            several orders of filling the devices are tried, and the partition
+            with the lowest distance-weighted cut is kept. Without it, all
+            devices count as neighbours.
         beam_k: How many of the earliest frontier nodes to score per step.
 
     Returns:
@@ -617,6 +705,29 @@ def compute_cut(hdh_graph, k: int, cap: int, *,
     """
     if not hdh_graph.nodes or not hdh_graph.hyperedges:
         return [set() for _ in range(k)], 0
+
+    if dist is not None and _order is None:
+        # Topology-aware: try several device orders (a walk through the
+        # network from each device, and largest capacity first) and keep the
+        # mapping with the lowest distance-weighted cost.
+        caps = _normalise_caps(cap, k)
+        candidates = [_walk_order(caps, dist, start) for start in range(k)]
+        candidates.append(sorted(range(k), key=lambda b: (-caps[b], b)))
+        best = None
+        for order in dict.fromkeys(tuple(o) for o in candidates):
+            try:
+                parts, n_cut = compute_cut(hdh_graph, k, caps, dist=dist, beam_k=beam_k,
+                                           _order=list(order))
+            except RuntimeError:
+                continue
+            score = _distance_weighted_cost(hdh_graph, parts, dist)
+            if best is None or score < best[0]:
+                best = (score, parts, n_cut)
+        if best is None:
+            raise RuntimeError(
+                f"compute_cut: no device order gave a complete assignment within the "
+                f"capacity constraints (k={k}, cap={caps}). Try a larger `cap` and/or `k`.")
+        return best[1], best[2]
     
     # Build temporal incidence structure
     inc, pins = _build_temporal_incidence(hdh_graph)
@@ -636,7 +747,8 @@ def compute_cut(hdh_graph, k: int, cap: int, *,
     all_qubits = {q for q in (_qubit_of(hdh_graph, n) for n in hdh_graph.nodes)
                   if q is not None}
     assigned_qubits: Set[str] = set()   # qubits held by at least one bin
-    total_slots = k * cap
+    caps = _normalise_caps(cap, k)
+    total_slots = sum(caps)
     slots_used = 0                      # == sum(len(pq) for pq in partition_qubits)
 
     def _split_is_safe() -> bool:
@@ -657,8 +769,9 @@ def compute_cut(hdh_graph, k: int, cap: int, *,
             slots_used += 1
         assigned_qubits.add(q)
 
-    # QPU order (for now, just sequential; could be topology-aware)
-    qpu_order = list(range(k))
+    # QPU order: sequential for identical, mutually adjacent devices; otherwise
+    # largest device first, then nearest unused device (see _device_order).
+    qpu_order = _order if _order is not None else _device_order(caps, dist)
     
     # Phase 1 & 2: Greedy bin filling with cost-aware frontier selection
     for i in range(k):
@@ -696,7 +809,7 @@ def compute_cut(hdh_graph, k: int, cap: int, *,
             # Select best node from frontier using delta cost (excluding rejected)
             next_node = _select_best_from_frontier_with_rejected(frontier, unassigned, rejected,
                                                                   bin_idx, partitions, inc, pins, beam_k,
-                                                                  partition_qubits, hdh_graph)
+                                                                  partition_qubits, hdh_graph, dist)
             
             if next_node is None:
                 break  # No more valid neighbors
@@ -704,7 +817,7 @@ def compute_cut(hdh_graph, k: int, cap: int, *,
             # Check if adding this node would exceed capacity
             next_qubit = _qubit_of(hdh_graph, next_node)
             if next_qubit is not None and next_qubit not in partition_qubits[bin_idx]:
-                if used[bin_idx] + 1 > cap:
+                if used[bin_idx] + 1 > caps[bin_idx]:
                     # Would exceed capacity, reject and try next candidate
                     rejected.add(next_node)
                     continue
@@ -741,13 +854,13 @@ def compute_cut(hdh_graph, k: int, cap: int, *,
             # Check capacity constraint
             is_split = False
             if node_qubit is not None and node_qubit not in partition_qubits[bin_idx]:
-                if used[bin_idx] >= cap:
+                if used[bin_idx] >= caps[bin_idx]:
                     continue
                 is_split = node_qubit in assigned_qubits
                 if is_split and not _split_is_safe():
                     continue
 
-            delta = _compute_delta_cost_simple(node, bin_idx, partitions, inc, pins)
+            delta = _compute_delta_cost_simple(node, bin_idx, partitions, inc, pins, dist)
             score = (delta, 1 if is_split else 0, bin_idx)
             if best_score is None or score < best_score:
                 best_score = score
@@ -773,7 +886,7 @@ def compute_cut(hdh_graph, k: int, cap: int, *,
     if unplaceable_nodes:
         raise RuntimeError(
             f"compute_cut: the greedy heuristic could not place {len(unplaceable_nodes)} "
-            f"node(s) within the given capacity constraints (k={k}, cap={cap}). Returning "
+            f"node(s) within the given capacity constraints (k={k}, cap={caps}). Returning "
             f"a partial partition would silently under-report the cut cost, so this is "
             f"raised instead. Try a larger `cap` and/or `k`."
         )
