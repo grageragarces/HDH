@@ -14,12 +14,15 @@ from hdh.hamilton import (
     HamiltonProc,
     PauliString,
     coherent_frechet_bch_error,
+    coherent_frechet_bch_o2_error,
     find_beneficial_commuting_cliques,
     frechet_bch_trotter_error,
     frobenius_distance_up_to_phase,
     gf2_rank,
     pauli_to_symplectic,
     symbolic_bch_first_order_error_op,
+    symbolic_bch_o2_trotter_error,
+    symbolic_bch_second_order_error_op,
     symbolic_bch_trotter_error,
     symplectic_cut_rank,
     synthesize_diagonalizing_clifford,
@@ -228,6 +231,17 @@ class TestBCHAndSymplectic:
         coh_est = coherent_frechet_bch_error(proc, level=7)
         assert abs(coh_est - exact_norm) < abs(sym_est - exact_norm)
         assert fr_est > 0 and coh_est > 0
+
+        # 2nd-order nested-commutator Strang BCH matches exact small-t O2 error to < 5%
+        e2_op = symbolic_bch_second_order_error_op(small)
+        assert len(e2_op) > 0
+        exact_o2_small = (
+            frobenius_distance_up_to_phase(small.trotter_unitary(4, order=2), small.exact_unitary())
+            / math.sqrt(8.0)
+        )
+        sym_o2_small = symbolic_bch_o2_trotter_error(small, level=4)
+        assert abs(sym_o2_small - exact_o2_small) / exact_o2_small < 0.05
+        assert coherent_frechet_bch_o2_error(proc, level=4) > 0
 
     def test_symplectic_diagonalization_exact_and_cut_rank(self):
         clique = [

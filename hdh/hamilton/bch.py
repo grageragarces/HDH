@@ -227,6 +227,173 @@ def coherent_frechet_bch_error_unnormalized(
     )
 
 
+def _coherent_frechet_norm_from_op(
+    op_map: Dict[PauliString, float],
+    diag_terms: Sequence[Tuple[PauliString, float]],
+    n_qubits: int,
+    n_samples: int = 256,
+) -> float:
+    """Evaluate matrix-free Coherent X-Mask Frechet norm of an arbitrary Hermitian Pauli operator
+    `op_map` under Duhamel/Frechet propagator exp(2*pi*i*s*H_diag).
+    """
+    import numpy as np
+
+    if not op_map:
+        return 0.0
+    if not diag_terms:
+        return math.sqrt(sum(v * v for v in op_map.values()))
+
+    by_mask: Dict[Tuple[int, ...], List[Tuple[PauliString, float]]] = {}
+    for p, val in op_map.items():
+        if abs(val) < 1e-15:
+            continue
+        xmask = tuple(1 if ch in "XY" else 0 for ch in p.paulis)
+        by_mask.setdefault(xmask, []).append((p, val))
+    if not by_mask:
+        return 0.0
+
+    if n_qubits <= 8:
+        xs = ((np.arange(1 << n_qubits)[:, None] >> np.arange(n_qubits - 1, -1, -1)) & 1).astype(np.int8)
+    else:
+        rng = np.random.default_rng(42)
+        xs = rng.integers(0, 2, size=(n_samples, n_qubits), dtype=np.int8)
+
+    zmasks = np.array(
+        [[1 if ch == "Z" else 0 for ch in zp.paulis] for zp, _ in diag_terms],
+        dtype=np.int8,
+    )
+    alphas = np.array([a for _, a in diag_terms], dtype=np.float64)
+    par_x = (xs @ zmasks.T) & 1
+
+    total_sq = 0.0
+    for xmask, group in by_mask.items():
+        xm = np.array(xmask, dtype=np.int8)
+        d_flip = (zmasks @ xm) & 1
+        anti_idx = np.nonzero(d_flip)[0]
+        if len(anti_idx) == 0:
+            sinc_sq = np.ones(len(xs), dtype=np.float64)
+        else:
+            dE = -2.0 * ((1.0 - 2.0 * par_x[:, anti_idx]) @ alphas[anti_idx])
+            sinc_sq = np.sinc(dE) ** 2
+
+        amp = np.zeros(len(xs), dtype=np.complex128)
+        for p, beta in group:
+            zy_mask = np.array([1 if ch in "ZY" else 0 for ch in p.paulis], dtype=np.int8)
+            n_y = sum(1 for ch in p.paulis if ch == "Y")
+            sp = (xs @ zy_mask) & 1
+            amp += beta * (1j**n_y) * (1.0 - 2.0 * sp)
+        total_sq += float(np.mean(sinc_sq * (np.abs(amp) ** 2)))
+
+    return math.sqrt(total_sq)
+
+
+def symbolic_bch_second_order_error_op(
+    proc: HamiltonProc,
+    coeff_tol: float = 1e-13,
+) -> Dict[PauliString, float]:
+    """Compute the exact Hermitian 2nd-order Strang Suzuki-Trotter nested commutator error
+    operator E_2(sigma) such that:
+        S_2(tau) = exp(-i * tau * H - i * tau^3 * E_2(sigma) + O(tau^5))
+    using the exact O(L) suffix identity (Childs et al., PRX 2021):
+        E_2(sigma) = (1/12) * sum_j br(S_{>j}, br(S_{>j}, h_j))
+                   - (1/24) * sum_j br(h_j, br(h_j, S_{>j}))
+    where br(A, B) = -i [A, B] and S_{>j} = sum_{k > j} h_k.
+
+    Over 2^m steps (tau = 2*pi / 2^m), the accumulated leading error operator is
+    ((2*pi)^3 / 2^{2m}) * E_2(sigma).
+    """
+    terms = [(c.to_float(), p) for c, p in proc.terms if not c.is_zero()]
+    L = len(terms)
+    if L < 2:
+        return {}
+
+    # Maintain suffix sum S_{>j} incrementally from right to left for speed
+    suffix: Dict[PauliString, float] = {}
+    acc: Dict[PauliString, float] = {}
+
+    # Start with last term in suffix
+    c_last, p_last = terms[-1]
+    suffix[p_last] = suffix.get(p_last, 0.0) + c_last
+
+    for j in range(L - 2, -1, -1):
+        cj, pj = terms[j]
+        if abs(cj) < coeff_tol:
+            continue
+
+        # 1. C_j = br(S_{>j}, h_j) = sum_{Q in S_{>j}, {Q, pj}=0} 2*sign(Q, pj) * c_Q * cj * (Q*pj)
+        # 2. Second term: -(1/24) * br(h_j, br(h_j, S_{>j}))
+        #    Note: for anticommuting Q, [pj, [pj, Q]] = 4*Q -> br(h_j, br(h_j, Q)) = -4 * cj^2 * Q
+        #    Wait: br(A, br(A, B)) = -i[A, -i[A, B]] = -[A, [A, B]] = -4*cj^2*Q? Check sign!
+        #    Actually [A, [A, B]] = A(AB-BA) - (AB-BA)A = A^2 B - 2ABA + BA^2 = 2B + 2B = 4B when {A,B}=0!
+        #    So -[A, [A, B]] = -4*cj^2*Q, and -(1/24) * (-4*cj^2*Q) = +(1/6)*cj^2*Q!
+        #    Wait: let's verify: E_2 = -(1/12)[S,[S,h]] + (1/24)[h,[h,S]]
+        #    Since [A,[B,C]] = -br(A, br(B, C)), we have:
+        #      -(1/12)[S,[S,h]] = +(1/12) br(S, br(S, h))
+        #      +(1/24)[h,[h,S]] = -(1/24) br(h, br(h, S)) = +(1/6) cj^2 * (sum_{anti Q} c_Q Q)!
+        c_j_map: Dict[PauliString, float] = {}
+        coeff_h2 = (cj * cj) / 6.0
+        for q_pauli, cq in suffix.items():
+            if abs(cq) < coeff_tol or q_pauli.commutes_with(pj):
+                continue
+            # Second term contribution directly: +(1/6) * cj^2 * cq * q_pauli
+            acc[q_pauli] = acc.get(q_pauli, 0.0) + coeff_h2 * cq
+            # First-level bracket C_j = br(S_{>j}, h_j)
+            pow_i, r = q_pauli.multiply(pj)
+            sign = 1.0 if pow_i == 1 else -1.0
+            c_j_map[r] = c_j_map.get(r, 0.0) + 2.0 * sign * cq * cj
+
+        # First term: +(1/12) * br(S_{>j}, C_j)
+        if c_j_map:
+            for q_pauli, cq in suffix.items():
+                if abs(cq) < coeff_tol:
+                    continue
+                for r_pauli, cr in c_j_map.items():
+                    if abs(cr) < coeff_tol or q_pauli.commutes_with(r_pauli):
+                        continue
+                    pow_i, out_p = q_pauli.multiply(r_pauli)
+                    sign = 1.0 if pow_i == 1 else -1.0
+                    # +(1/12) * 2 * sign * cq * cr = (1/6) * sign * cq * cr
+                    acc[out_p] = acc.get(out_p, 0.0) + (sign / 6.0) * cq * cr
+
+        # Add h_j into suffix for j - 1
+        nv = suffix.get(pj, 0.0) + cj
+        if abs(nv) < coeff_tol:
+            suffix.pop(pj, None)
+        else:
+            suffix[pj] = nv
+
+    return {p: v for p, v in acc.items() if abs(v) > coeff_tol}
+
+
+def symbolic_bch_o2_trotter_error(proc: HamiltonProc, level: int = 0) -> float:
+    """Matrix-free 2nd-order Strang BCH estimate of normalized Frobenius error
+    (1/sqrt(2^n)) ||S_2(1/2^m)^{2^m} - exp(-2*pi*i H)||_F.
+    """
+    e2 = symbolic_bch_second_order_error_op(proc)
+    norm_e2 = math.sqrt(sum(v * v for v in e2.values()))
+    return ((2.0 * math.pi) ** 3 / float(1 << (2 * level))) * norm_e2
+
+
+def coherent_frechet_bch_o2_error(
+    proc: HamiltonProc, level: int = 0, n_samples: int = 256
+) -> float:
+    """Matrix-free Coherent X-Mask Frechet 2nd-order Strang BCH normalized Frobenius error.
+
+    Applies exact Duhamel/Frechet sinc(Delta E_diag) phase interference directly to the
+    exact Hermitian nested-commutator error operator E_2(sigma), closing the compact-canonical
+    2nd-order ordering boundary case where 1st-order BCH cannot see nested commutators.
+    """
+    nf = proc.normal_form_dict()
+    diag_terms = [
+        (p, c.to_float())
+        for p, c in nf.items()
+        if all(ch in "IZ" for ch in p.paulis) and any(ch == "Z" for ch in p.paulis)
+    ]
+    e2 = symbolic_bch_second_order_error_op(proc)
+    fr_norm = _coherent_frechet_norm_from_op(e2, diag_terms, proc.n_qubits, n_samples=n_samples)
+    return ((2.0 * math.pi) ** 3 / float(1 << (2 * level))) * fr_norm
+
+
 def select_multirate_delta(
     h_loc: HamiltonProc,
     h_cut: HamiltonProc,

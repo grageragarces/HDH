@@ -17,6 +17,7 @@ from hdh.hamilton import (
     compute_exact_hybrid_pareto,
     emit_distributed_trotter_step,
     emit_mbqc_trotter_step,
+    evaluate_noisy_rus_crossover,
     evaluate_plan_rus_vs_cat_vs_hybrid,
     exact_multirate_unitary,
     exact_statevector_evolution,
@@ -24,6 +25,7 @@ from hdh.hamilton import (
     multirate_o1_statevector,
     multirate_o2_statevector,
     rus_expected_ebits_single_rotation,
+    simulate_noisy_rus_single_rotation,
     simulate_rus_pi_meas_exact,
     statevector_error_up_to_phase,
     trotter_o1_statevector,
@@ -186,6 +188,32 @@ class TestCertifiedAdaptiveRUS:
         row8 = res["sweep"][-1]
         assert row8["hybrid_rus_ebits_entropy"] < row8["pure_rus_ebits_entropy"]
         assert row8["fixed_cat_ebits"] > 10.0 * row8["hybrid_rus_ebits_entropy"]
+
+    def test_noisy_rus_hardware_link_models_and_crossover(self):
+        # Single-rotation noisy MC: native weak-state keeps high 2^m survival while bell-converted collapses
+        th = 0.2 / 64.0
+        mc_nat = simulate_noisy_rus_single_rotation(th, bell_fidelity=0.99, noise_model="native_weak_state", n_trials=200)
+        mc_bell = simulate_noisy_rus_single_rotation(th, bell_fidelity=0.99, noise_model="bell_converted", n_trials=200)
+        assert (mc_nat["mean_fidelity"] ** 64) > 0.95
+        assert (mc_bell["mean_fidelity"] ** 64) < 0.30
+
+        proc = HamiltonProc(
+            4,
+            [
+                (Dyadic(1, 3), "XXII"),
+                (Dyadic(1, 3), "IXXI"),
+                (Dyadic(1, 7), "ZIIZ"),
+                (Dyadic(1, 8), "YIIY"),
+            ],
+        )
+        part = Partition((0, 0, 1, 1))
+        plan = compile_hamilton_dqc(proc, capacities=(2, 2), partition=part, optimize_bch=False)
+        cross = evaluate_noisy_rus_crossover(plan, fidelities=(0.99,), levels=(0, 2, 4, 6, 8))
+        c99 = cross["by_fidelity"]["0.990"]
+        assert c99["m_cross_native_over_hybrid_cat"] is not None
+        row8 = c99["curves"][-1]
+        assert row8["survival_hybrid_rus_native"] > row8["survival_hybrid_cat"]
+        assert row8["survival_hybrid_cat"] > row8["survival_bell_converted_rus"]
 
 
 class TestBitwiseStatevectorPropagator:

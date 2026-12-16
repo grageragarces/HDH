@@ -258,3 +258,179 @@ def evaluate_plan_rus_vs_cat_vs_hybrid(
         "hybrid_cat_ebits_per_step": alloc.remaining_cat_ebits,
         "sweep": rows,
     }
+
+
+def simulate_noisy_rus_single_rotation(
+    theta: float,
+    bell_fidelity: float = 0.99,
+    noise_model: str = "native_weak_state",
+    n_trials: int = 1000,
+    seed: int = 42,
+) -> Dict[str, float]:
+    """Exact noisy density-matrix Monte Carlo verification of Pi_k^meas Adaptive RUS
+    comparing two physical photonic link models for weak-state |chi_alpha> generation:
+
+      - `native_weak_state`: heralded weak-entanglement link whose 2-qubit depolarizing
+        error scales linearly with the generated entanglement entropy
+        p_err(alpha) = (4/3)*(1 - F) * H_2(sin^2(alpha)) (and p_full = (4/3)*(1 - F)
+        on the deterministic fallback Bell pair). Total noise stays O((1-F)*|theta|),
+        completely FLAT in halving depth m!
+      - `procrustean_weak_state`: conservative single-shot noise scaling as
+        p_err(alpha) = (4/3)*(1 - F) * min(1, 2*|sin(alpha)|) — still O((1-F)*|theta|),
+        flat in m, with slightly higher constant prefactor.
+      - `bell_converted`: naive implementation that consumes a full noisy Bell pair
+        (fixed error p_full = (4/3)*(1 - F)) on EVERY RUS round regardless of alpha.
+        Because expected rounds ~ 2 per rotation, noise grows as O(2^m * (1-F)) —
+        STRICTLY WORSE than Cat-entangler bursting!
+    """
+    from .distributed import _apply_two_qubit_depolarizing
+
+    rng = np.random.default_rng(seed)
+    a = abs(theta)
+    if a < 1e-15:
+        return {"mean_fidelity": 1.0, "expected_rounds": 0.0, "expected_noise_budget": 0.0}
+    k_max = 0 if a >= math.pi / 4.0 else max(0, math.ceil(math.log2((math.pi / 4.0) / a)))
+
+    zz = np.array([1.0, -1.0, -1.0, 1.0], dtype=complex)
+    p_full = min(1.0, (4.0 / 3.0) * (1.0 - bell_fidelity))
+
+    psi0 = np.array([0.4 + 0.1j, -0.3 + 0.5j, 0.5 - 0.2j, -0.2 - 0.35j], dtype=complex)
+    psi0 /= np.linalg.norm(psi0)
+    psi_ref = np.exp(-1j * theta * zz) * psi0
+
+    fids = 0.0
+    tot_rounds = 0.0
+    tot_p = 0.0
+
+    for _ in range(n_trials):
+        rho = np.outer(psi0, psi0.conj())
+        cur_angle = theta
+        for k in range(k_max + 1):
+            tot_rounds += 1.0
+            if k == k_max:
+                U = np.diag(np.exp(-1j * cur_angle * zz))
+                rho = U @ rho @ U.conj().T
+                rho = _apply_two_qubit_depolarizing(rho, 2, 0, 1, p_full)
+                tot_p += p_full
+                break
+
+            c_a = math.cos(cur_angle)
+            s_a = math.sin(cur_angle)
+            if noise_model == "native_weak_state":
+                p_round = p_full * binary_entropy(s_a * s_a)
+            elif noise_model == "procrustean_weak_state":
+                p_round = p_full * min(1.0, 2.0 * abs(s_a))
+            elif noise_model == "bell_converted":
+                p_round = p_full
+            else:
+                raise ValueError(f"Unknown noise_model: {noise_model}")
+
+            # Apply weak-state Kraus branch (prob 1/2 each) + link depolarizing noise
+            if rng.random() < 0.5:
+                U = np.diag(c_a - 1j * s_a * zz)
+                rho = U @ rho @ U.conj().T
+                if p_round > 0.0:
+                    rho = _apply_two_qubit_depolarizing(rho, 2, 0, 1, p_round)
+                tot_p += p_round
+                break
+            else:
+                U = np.diag(c_a + 1j * s_a * zz)
+                rho = U @ rho @ U.conj().T
+                if p_round > 0.0:
+                    rho = _apply_two_qubit_depolarizing(rho, 2, 0, 1, p_round)
+                tot_p += p_round
+                cur_angle = 2.0 * cur_angle
+
+        fids += float(np.real(psi_ref.conj() @ rho @ psi_ref))
+
+    return {
+        "theta": theta,
+        "bell_fidelity": bell_fidelity,
+        "noise_model": noise_model,
+        "mean_fidelity": fids / float(n_trials),
+        "expected_rounds": tot_rounds / float(n_trials),
+        "expected_noise_budget": tot_p / float(n_trials),
+    }
+
+
+def evaluate_noisy_rus_crossover(
+    plan: CompiledPlan,
+    fidelities: Sequence[float] = (0.98, 0.99, 0.995, 0.999),
+    levels: Sequence[int] = (0, 1, 2, 3, 4, 5, 6, 7, 8),
+    max_gamma_sq: float = 100.0,
+) -> Dict[str, object]:
+    """Compute exact network survival fidelity F_net = (1 - p_depol)^{E_eff} across
+    link fidelities F and halving depths m for all 5 hardware execution regimes:
+      1. Fixed-Cat (pure entanglement): E_eff = 2^m * e_cat
+      2. Hybrid-Cat (Knapsack LO + Cat, Gamma^2 <= 100): E_eff = 2^m * e_hyb
+      3. Hybrid + Native Weak-State RUS (entropy-proportional noise): E_eff = E_hyb_rus_entropy (flat in m!)
+      4. Hybrid + Procrustean Weak-State RUS (2|sin a| noise): E_eff = E_hyb_rus_procrustean (flat in m!)
+      5. Bell-Converted RUS (fixed full-Bell noise per attempt): E_eff = 2^m * sum (q-1) * E_rounds (diverges!)
+    Returns per-F survival curves and exact crossover depth m_cross(F) where noisy
+    Weak-State RUS overtakes Hybrid-Cat!
+    """
+    part = plan.partition
+    rus_summary = evaluate_plan_rus_vs_cat_vs_hybrid(plan, levels=levels, max_gamma_sq=max_gamma_sq)
+    frontier = compute_exact_hybrid_pareto(plan, level=None)
+    alloc = frontier.best_for_budget(max_gamma_sq=max_gamma_sq)
+    cut_set = set(alloc.cut_block_indices)
+
+    # Also compute total expected RUS rounds (for Bell-Converted RUS model)
+    bell_conv_rounds_by_m: Dict[int, float] = {}
+    for m in levels:
+        reps = 1 << m
+        scale = 1.0 / float(reps)
+        tot_r = 0.0
+        for b_idx, block in enumerate(plan.blocks):
+            if block.cat_ebits <= 0 or b_idx in cut_set:
+                continue
+            for c, p in block.terms:
+                q = len(part.spanned_qpus(p))
+                if q < 2:
+                    continue
+                rc = rus_expected_ebits_single_rotation(2.0 * math.pi * c.to_float() * scale)
+                tot_r += float(q - 1) * float(reps) * rc["expected_attempts"]
+        bell_conv_rounds_by_m[m] = round(tot_r, 2)
+
+    by_f: Dict[str, Dict[str, object]] = {}
+    for F in fidelities:
+        p_depol = min(1.0, (4.0 / 3.0) * (1.0 - F))
+        curves = []
+        m_cross_native = None
+        m_cross_proc = None
+        for row in rus_summary["sweep"]:
+            m = int(row["level_m"])
+            s_fixed_cat = (1.0 - p_depol) ** float(row["fixed_cat_ebits"])
+            s_hyb_cat = (1.0 - p_depol) ** float(row["hybrid_cat_ebits"])
+            s_hyb_rus_nat = (1.0 - p_depol) ** float(row["hybrid_rus_ebits_entropy"])
+            s_hyb_rus_proc = (1.0 - p_depol) ** float(row["hybrid_rus_ebits_procrustean"])
+            s_bell_conv = (1.0 - p_depol) ** bell_conv_rounds_by_m[m]
+            if m_cross_native is None and s_hyb_rus_nat > s_hyb_cat:
+                m_cross_native = m
+            if m_cross_proc is None and s_hyb_rus_proc > s_hyb_cat:
+                m_cross_proc = m
+            curves.append(
+                {
+                    "level_m": m,
+                    "steps_2m": int(row["steps_2m"]),
+                    "survival_fixed_cat": round(s_fixed_cat, 6),
+                    "survival_hybrid_cat": round(s_hyb_cat, 6),
+                    "survival_hybrid_rus_native": round(s_hyb_rus_nat, 6),
+                    "survival_hybrid_rus_procrustean": round(s_hyb_rus_proc, 6),
+                    "survival_bell_converted_rus": round(s_bell_conv, 6),
+                    "bell_converted_expected_rounds": bell_conv_rounds_by_m[m],
+                }
+            )
+        by_f[f"{F:.3f}"] = {
+            "bell_fidelity": F,
+            "m_cross_native_over_hybrid_cat": m_cross_native,
+            "m_cross_procrustean_over_hybrid_cat": m_cross_proc,
+            "curves": curves,
+        }
+
+    return {
+        "max_gamma_sq": max_gamma_sq,
+        "cat_ebits_per_step": plan.cat_ebits_per_step,
+        "hybrid_cat_ebits_per_step": alloc.remaining_cat_ebits,
+        "by_fidelity": by_f,
+    }

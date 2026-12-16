@@ -36,6 +36,9 @@ from .bch import (
     frechet_bch_trotter_error_unnormalized,
     coherent_frechet_bch_error,
     coherent_frechet_bch_error_unnormalized,
+    symbolic_bch_second_order_error_op,
+    symbolic_bch_o2_trotter_error,
+    coherent_frechet_bch_o2_error,
     select_multirate_delta,
 )
 from .hypergraph import Hyperedge, HamiltonHDH, partition_hamilton_hdh
@@ -82,6 +85,8 @@ from .rus import (
     rus_expected_ebits_single_rotation,
     simulate_rus_pi_meas_exact,
     evaluate_plan_rus_vs_cat_vs_hybrid,
+    simulate_noisy_rus_single_rotation,
+    evaluate_noisy_rus_crossover,
 )
 from .statevector import (
     exact_statevector_evolution,
@@ -114,6 +119,9 @@ __all__ = [
     "frechet_bch_trotter_error_unnormalized",
     "coherent_frechet_bch_error",
     "coherent_frechet_bch_error_unnormalized",
+    "symbolic_bch_second_order_error_op",
+    "symbolic_bch_o2_trotter_error",
+    "coherent_frechet_bch_o2_error",
     "select_multirate_delta",
     "Hyperedge",
     "HamiltonHDH",
@@ -150,6 +158,8 @@ __all__ = [
     "rus_expected_ebits_single_rotation",
     "simulate_rus_pi_meas_exact",
     "evaluate_plan_rus_vs_cat_vs_hybrid",
+    "simulate_noisy_rus_single_rotation",
+    "evaluate_noisy_rus_crossover",
     "exact_statevector_evolution",
     "trotter_o1_statevector",
     "trotter_o2_statevector",
