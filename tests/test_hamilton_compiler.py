@@ -132,6 +132,18 @@ class TestCertifiedCompiler:
         assert select_multirate_delta(empty_loc, cut_only, order=1)["delta_star"] == 0
         assert select_multirate_delta(empty_loc, cut_only, order=2)["delta_star"] == 0
 
+    def test_stage3_bch_order_2_scheduler_certified_and_preserves_ebits(self):
+        proc = _clustered_xxz_6q(eta_k=3).halve(2)
+        part = Partition((0, 0, 0, 1, 1, 1))
+        pl1 = compile_hamilton_dqc(proc, capacities=(3, 3), partition=part, optimize_bch=True, bch_order=1)
+        pl2 = compile_hamilton_dqc(proc, capacities=(3, 3), partition=part, optimize_bch=True, bch_order=2)
+        assert pl2.certified_equiv is True
+        assert pl2.scheduled_proc.equiv(proc)
+        assert pl2.cat_ebits_per_step == pl1.cat_ebits_per_step
+        u_ex = proc.exact_unitary()
+        err2 = frobenius_distance_up_to_phase(pl2.scheduled_proc.trotter_unitary(1, order=2), u_ex) / 8.0
+        assert err2 < 0.25
+
     def test_64_qubit_8_qpu_scaling_and_certification(self):
         n = 64
         terms = []

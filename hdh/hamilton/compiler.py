@@ -21,6 +21,7 @@ from .pauli import HamiltonProc, PauliString, frobenius_distance_up_to_phase
 from .distributed import Partition, classify_terms, ebit_cost_schedule, _side_signature
 from .bch import (
     coherent_frechet_bch_error,
+    coherent_frechet_bch_o2_error,
     pauli_l2_norm,
     select_multirate_delta,
     symbolic_bch_first_order_error_op,
@@ -450,11 +451,236 @@ def _optimize_block_order_bch(
     return [blocks[i] for i in best_perm]
 
 
+def _optimize_block_order_bch_o2(
+    n_qubits: int,
+    blocks: List[CompiledBlock],
+    norm_proc: HamiltonProc,
+    n_restarts: int = 16,
+    max_polish_swaps: int = 24,
+    seed: int = 42,
+) -> List[CompiledBlock]:
+    """(R1)-certified block-ordering optimizer targeting 2nd-order symmetric Strang error
+    via the exact O(B) block-level nested-commutator Coherent X-Mask Frechet BCH surrogate.
+
+    Precomputes diagonal-gap Duhamel/Frechet vectors once, then scores structured
+    (norm-ascending, norm-descending, diagonal-outer/inner, interleaved, cross/local) and
+    randomized candidates followed by adjacent-swap refinement.
+    """
+    import math
+
+    B = len(blocks)
+    if B <= 2 or B > 120:
+        return blocks
+
+    # Encode every Pauli as bitwise integer pair (xm, zm) for O(1) commutation & multiplication
+    def pauli_to_bits(p: PauliString) -> Tuple[int, int]:
+        xm = 0
+        zm = 0
+        for q, ch in enumerate(p.paulis):
+            bit = 1 << (n_qubits - 1 - q)
+            if ch == "X":
+                xm |= bit
+            elif ch == "Z":
+                zm |= bit
+            elif ch == "Y":
+                xm |= bit
+                zm |= bit
+        return xm, zm
+
+    block_maps: List[Dict[Tuple[int, int], float]] = []
+    for blk in blocks:
+        m: Dict[Tuple[int, int], float] = {}
+        for c, p in blk.terms:
+            if not c.is_zero():
+                key = pauli_to_bits(p)
+                m[key] = m.get(key, 0.0) + c.to_float()
+        block_maps.append({k: v for k, v in m.items() if abs(v) > 1e-13})
+
+    nf = norm_proc.normal_form_dict()
+    diag_terms = [
+        (p, c.to_float())
+        for p, c in nf.items()
+        if all(ch in "IZ" for ch in p.paulis) and any(ch == "Z" for ch in p.paulis)
+    ]
+    if diag_terms:
+        if n_qubits <= 8:
+            xs = ((np.arange(1 << n_qubits)[:, None] >> np.arange(n_qubits - 1, -1, -1)) & 1).astype(np.int8)
+        else:
+            xs = np.random.default_rng(42).integers(0, 2, size=(128, n_qubits), dtype=np.int8)
+        zmasks = np.array(
+            [[1 if ch == "Z" else 0 for ch in zp.paulis] for zp, _ in diag_terms],
+            dtype=np.int8,
+        )
+        alphas = np.array([a for _, a in diag_terms], dtype=np.float64)
+        par_x = (xs @ zmasks.T) & 1
+        inv_s = 1.0 / float(len(xs))
+        bit_shifts = np.arange(n_qubits - 1, -1, -1)
+    else:
+        xs = zmasks = alphas = par_x = bit_shifts = None
+        inv_s = 1.0
+
+    fvec_cache: Dict[Tuple[int, int], np.ndarray] = {}
+    sinc_cache: Dict[int, np.ndarray] = {}
+
+    def get_fvec(key: Tuple[int, int]) -> np.ndarray:
+        vec = fvec_cache.get(key)
+        if vec is not None:
+            return vec
+        xm, zm = key
+        sinc_vec = sinc_cache.get(xm)
+        if sinc_vec is None:
+            xm_arr = ((xm >> bit_shifts) & 1).astype(np.int8)
+            anti_idx = np.nonzero((zmasks @ xm_arr) & 1)[0]
+            if len(anti_idx) == 0:
+                sinc_vec = np.ones(len(xs), dtype=np.float64)
+            else:
+                dE = -2.0 * ((1.0 - 2.0 * par_x[:, anti_idx]) @ alphas[anti_idx])
+                sinc_vec = np.sinc(dE)
+            sinc_cache[xm] = sinc_vec
+        zy_arr = ((zm >> bit_shifts) & 1).astype(np.int8)
+        n_y = (xm & zm).bit_count()
+        sp = (xs @ zy_arr) & 1
+        vec = sinc_vec * (1j**n_y) * (1.0 - 2.0 * sp)
+        fvec_cache[key] = vec
+        return vec
+
+    def eval_perm_o2(perm: Sequence[int]) -> float:
+        suffix: Dict[Tuple[int, int], float] = dict(block_maps[perm[-1]])
+        acc: Dict[Tuple[int, int], float] = {}
+        for idx in range(B - 2, -1, -1):
+            hj = block_maps[perm[idx]]
+            if not hj:
+                continue
+            cj_map: Dict[Tuple[int, int], float] = {}
+            for (xj, zj), cj in hj.items():
+                yj = xj & zj
+                xoj = xj & ~zj
+                zoj = zj & ~xj
+                for (xq, zq), cq in suffix.items():
+                    if (((xq & zj) ^ (zq & xj)).bit_count() & 1) == 0:
+                        continue
+                    yq = xq & zq
+                    xoq = xq & ~zq
+                    zoq = zq & ~xq
+                    plus = (xoq & yj) | (yq & zoj) | (zoq & xoj)
+                    minus = (yq & xoj) | (zoq & yj) | (xoq & zoj)
+                    sign = 1.0 if ((plus.bit_count() - minus.bit_count()) & 3) == 1 else -1.0
+                    rk = (xq ^ xj, zq ^ zj)
+                    cj_map[rk] = cj_map.get(rk, 0.0) + 2.0 * sign * cq * cj
+            if cj_map:
+                cj_items = [(xr, zr, cr) for (xr, zr), cr in cj_map.items() if abs(cr) > 1e-13]
+                for (xq, zq), cq in suffix.items():
+                    yq = xq & zq
+                    xoq = xq & ~zq
+                    zoq = zq & ~xq
+                    for xr, zr, cr in cj_items:
+                        if (((xq & zr) ^ (zq & xr)).bit_count() & 1) == 0:
+                            continue
+                        yr = xr & zr
+                        xor = xr & ~zr
+                        zor = zr & ~xr
+                        plus = (xoq & yr) | (yq & zor) | (zoq & xor)
+                        minus = (yq & xor) | (zoq & yr) | (xoq & zor)
+                        sign = 1.0 if ((plus.bit_count() - minus.bit_count()) & 3) == 1 else -1.0
+                        ok = (xq ^ xr, zq ^ zr)
+                        acc[ok] = acc.get(ok, 0.0) + (sign / 6.0) * cq * cr
+                for (xj, zj), cj in hj.items():
+                    yj = xj & zj
+                    xoj = xj & ~zj
+                    zoj = zj & ~xj
+                    for xr, zr, cr in cj_items:
+                        if (((xj & zr) ^ (zj & xr)).bit_count() & 1) == 0:
+                            continue
+                        yr = xr & zr
+                        xor = xr & ~zr
+                        zor = zr & ~xr
+                        plus = (xoj & yr) | (yj & zor) | (zoj & xor)
+                        minus = (yj & xor) | (zoj & yr) | (xoj & zor)
+                        sign = 1.0 if ((plus.bit_count() - minus.bit_count()) & 3) == 1 else -1.0
+                        ok = (xj ^ xr, zj ^ zr)
+                        acc[ok] = acc.get(ok, 0.0) + (sign / 12.0) * cj * cr
+            for k_j, cj in hj.items():
+                nv = suffix.get(k_j, 0.0) + cj
+                if abs(nv) < 1e-13:
+                    suffix.pop(k_j, None)
+                else:
+                    suffix[k_j] = nv
+
+        if not acc:
+            return 0.0
+        if not diag_terms:
+            return math.sqrt(sum(v * v for v in acc.values()))
+        mask_amps: Dict[int, np.ndarray] = {}
+        for key, v in acc.items():
+            if abs(v) < 1e-13:
+                continue
+            xm = key[0]
+            vec = v * get_fvec(key)
+            if xm in mask_amps:
+                mask_amps[xm] = mask_amps[xm] + vec
+            else:
+                mask_amps[xm] = vec
+        total_sq = 0.0
+        for amp in mask_amps.values():
+            total_sq += float(np.vdot(amp, amp).real) * inv_s
+        return math.sqrt(total_sq)
+
+    cross_ids = [i for i, b in enumerate(blocks) if b.kind != "local"]
+    local_ids = [i for i, b in enumerate(blocks) if b.kind == "local"]
+    norm_desc = sorted(range(B), key=lambda i: -sum(abs(c.to_float()) for c, _ in blocks[i].terms))
+    norm_asc = list(reversed(norm_desc))
+    interleaved: List[int] = []
+    ci, li = 0, 0
+    while ci < len(cross_ids) or li < len(local_ids):
+        if li < len(local_ids):
+            interleaved.append(local_ids[li])
+            li += 1
+        if ci < len(cross_ids):
+            interleaved.append(cross_ids[ci])
+            ci += 1
+
+    diag_ids = [i for i, b in enumerate(blocks) if all(all(ch in "IZ" for ch in p.paulis) for _, p in b.terms)]
+    off_ids = [i for i in range(B) if i not in set(diag_ids)]
+
+    candidates: List[List[int]] = [
+        list(range(B)),
+        list(reversed(range(B))),
+        norm_desc,
+        norm_asc,
+        diag_ids + off_ids,
+        off_ids + diag_ids,
+        cross_ids + local_ids,
+        local_ids + cross_ids,
+        interleaved,
+    ]
+    rng = np.random.default_rng(seed)
+    for _ in range(max(0, n_restarts - len(candidates))):
+        candidates.append([int(x) for x in rng.permutation(B)])
+
+    scored = sorted([(eval_perm_o2(c), c) for c in candidates], key=lambda x: x[0])
+    best_score, best_perm = scored[0][0], list(scored[0][1])
+
+    swaps_checked = 0
+    for i in range(B - 1):
+        if swaps_checked >= max_polish_swaps:
+            break
+        swaps_checked += 1
+        best_perm[i], best_perm[i + 1] = best_perm[i + 1], best_perm[i]
+        sc = eval_perm_o2(best_perm)
+        if sc + 1e-12 < best_score:
+            best_score = sc
+        else:
+            best_perm[i], best_perm[i + 1] = best_perm[i + 1], best_perm[i]
+
+    return [blocks[i] for i in best_perm]
+
+
 def compile_hamilton_dqc(
     proc: HamiltonProc,
     capacities: Sequence[int],
     partition: Partition | None = None,
     optimize_bch: bool = True,
+    bch_order: int = 1,
     enable_symplectic_cliques: bool = True,
     max_delta: int = 4,
     seed: int = 42,
@@ -497,9 +723,14 @@ def compile_hamilton_dqc(
 
     # Stage 3b: (R1)-certified joint (ebits, Coherent Frechet BCH error) Pareto ordering
     if optimize_bch:
-        blocks = _optimize_block_order_bch(
-            proc.n_qubits, blocks, norm_proc=norm_proc, use_frechet=True, seed=seed
-        )
+        if bch_order == 2:
+            blocks = _optimize_block_order_bch_o2(
+                proc.n_qubits, blocks, norm_proc=norm_proc, seed=seed
+            )
+        else:
+            blocks = _optimize_block_order_bch(
+                proc.n_qubits, blocks, norm_proc=norm_proc, use_frechet=True, seed=seed
+            )
 
     flat_terms: List[Tuple[Dyadic, PauliString]] = []
     for b in blocks:
