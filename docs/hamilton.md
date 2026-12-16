@@ -169,6 +169,47 @@ At deep halving depth $m=8$ ($256$ steps), certified $\Pi_k^{\mathrm{meas}}$ Ada
 
 ![PySCF 16q-20q validation and noisy RUS hardware crossover](img/hamilton/fig9_reviewer_hardening.svg)
 
+### 5. Joint LOCC, Dynamic `TeleData`, 32q–100q Double Factorization, Photonic Latency, & 40q Block-MPS
+
+`hdh.hamilton` also provides modular passes for large active spaces, dynamic qubit migration, photonic link wall-clock latency, beyond-statevector verification, and parametric variational ansätze:
+
+- **Joint Multi-Gate LOCC Cutting:** Pass `cutting_mode="joint_locc_global"` to `compute_exact_hybrid_pareto` to halve the asymptotic log-overhead exponent from $16\pi\|H_b\|_1$ to $8\pi\|H_b\|_1$ inside the same exact $O(R \cdot E_{\mathrm{tot}})$ Knapsack DP.
+- **Dynamic `TeleData` + `TeleGate` Migration:** `optimize_dynamic_teledata_telegate` + `build_dynamic_hamilton_hdh` jointly optimize per-layer `EdgeRole.TELEGATE` costs against inter-layer `EdgeRole.TELEDATA` qubit migrations (`-66.7%` ping-pong Bell pairs on 16q–64q 2D Heisenberg grids, exact live `hdh.passes.cut.cost` match).
+- **QPU-Aligned Block-BK & 32q–100q Double Factorization:** `mo_integrals_to_mapped_hamilton_proc(..., mapping="block_bk")` eliminates global Bravyi–Kitaev's `+176%` cross-QPU leakage penalty (`-69.3%` vs. global BK, `-15.3%` vs. JW on 16q 4-QPU $\mathrm{H}_8$), while `compile_distributed_double_factorization` cuts Bell pairs by **`9.1–20.1×`** across real 32q–100q `PySCF` molecules (`H16` 32q through `H50` 100q in `0.16–3.40 s`).
+- **Photonic Link-Layer & Distillation Latency:** `benchmark_plan_photonic_wallclock` simulates stochastic optical heralding (`200 Hz–20 kHz`), finite communication buffers $B$, memory $T_2$, and BBPSSW distillation (`3.2–160×` wall-clock speedups).
+- **QPU-Aligned Block-MPS Verification (`BlockMPS`):** Coarse-grained QPU-site tensor-network verifier with zero intra-QPU SVDs (`372×` more accurate and `1.9×` faster than C++ 1D MPS on 16q 6-31G $\mathrm{H}_4$, plus exact inter-QPU von Neumann and Rényi-$1/2$ seam entropy $S_{1/2}$).
+
+![32q-100q Double Factorization and photonic link wall-clock latency](img/hamilton/fig11_phase2_100q_and_photonic.svg)
+
+![QPU-Aligned Block-MPS and 16q-40q accuracy verification](img/hamilton/fig10_mps_block_mps_40q.svg)
+
+### 6. Parametric Distributed Ansätze (`QAOA`, `UCCSD`, & Cut-Aware `ADAPT-VQE`)
+
+Every QAOA cost layer, UCCSD excitation, and ADAPT-VQE pool operator can be compiled **once** into a reusable `HDH` partition and Cat-burst skeleton (`ParametricDistributedAnsatz`), with microsecond angle-aware Joint-LOCC re-allocation at live optimizer parameters $\vec{\theta}$:
+
+```python
+from hdh.hamilton import (
+    Partition,
+    build_qaoa_parametric_ansatz,
+    build_uccsd_fermionic_pool,
+    run_distributed_adapt_vqe,
+)
+from hdh.passes.cut import cost as hdh_cut_cost
+
+# Compile-once 16-qubit (4x4 QPU) weighted MaxCut QAOA skeleton
+edges = [(i, i + 1, 0.9) for i in range(15)] + [(0, 4, 0.55), (1, 5, 0.05), (2, 6, 0.06)]
+part = Partition(tuple(q // 4 for q in range(16)))
+qaoa = build_qaoa_parametric_ansatz(16, edges, p_layers=2, capacities=(4, 4, 4, 4), partition=part)
+
+# Re-solve exact Joint-LOCC Knapsack at live angles theta (microseconds!)
+snap = qaoa.reallocate_for_parameters([0.22, 0.40, 0.22, 0.40], max_gamma_sq=100.0, cutting_mode="joint_locc_global")
+g, psets = qaoa.to_hdh_graph(snap)
+q_ebits, n_cut = hdh_cut_cost(g, psets)
+assert int(round(q_ebits)) == snap.remaining_cat_ebits
+```
+
+On localized 8q $\mathrm{H}_4$ (`2×4` QPUs, 14 iterations), `run_distributed_adapt_vqe(..., comm_penalty=3.0)` beats standard ADAPT-VQE in **both** energy accuracy (`1.34 mHa` chemical accuracy vs. `17.47 mHa`) and communication (`22 → 8` pure Cat-ebits, dropping to **`0` Bell pairs** at $\Gamma^2 = 10.0$ under Joint-LOCC), while cutting 16q–32q multi-QPU MaxCut QAOA communication by **`90.3–94.2%`** vs. naive CNOTs.
+
 ---
 
 ## Scope and Honest Limitations

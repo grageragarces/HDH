@@ -234,6 +234,7 @@ def block_mps_canonicalize_and_entropies(mps: BlockMPS) -> Dict[str, object]:
 
     # Sweep right-to-left via SVD to read exact normalized Schmidt spectrum on every cut!
     entropies = [0.0] * (K - 1)
+    renyi_half = [0.0] * (K - 1)
     bond_dims = [1] * (K - 1)
     for l in range(K - 1, 0, -1):
         cl, dl, cr = tensors[l].shape
@@ -242,16 +243,24 @@ def block_mps_canonicalize_and_entropies(mps: BlockMPS) -> Dict[str, object]:
         tot = float(np.sum(probs))
         if tot > 0:
             probs = probs / tot
+            s_norm = np.sqrt(probs)
+        else:
+            s_norm = s
         s_vn = -sum(float(p) * math.log2(float(p)) for p in probs if p > 1e-15)
+        s_sum = float(np.sum(s_norm[s_norm > 1e-15]))
+        s_half = 2.0 * math.log2(s_sum) if s_sum > 0 else 0.0
         entropies[l - 1] = round(s_vn, 6)
+        renyi_half[l - 1] = round(s_half, 6)
         bond_dims[l - 1] = int(np.sum(s > 1e-12))
         tensors[l] = vh.reshape(len(s), dl, cr)
         tensors[l - 1] = np.tensordot(tensors[l - 1], u * s[None, :], axes=([-1], [0]))
 
     return {
         "inter_qpu_entropies_ebits": entropies,
+        "inter_qpu_renyi_half_bits": renyi_half,
         "inter_qpu_effective_bond_dims": bond_dims,
         "sum_inter_qpu_entropy_ebits": round(sum(entropies), 6),
+        "sum_inter_qpu_renyi_half_bits": round(sum(renyi_half), 6),
         "max_bond_dim": max(mps.bond_dims) if mps.bond_dims else 1,
     }
 

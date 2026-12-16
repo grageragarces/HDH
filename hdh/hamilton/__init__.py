@@ -137,6 +137,15 @@ from .photonic_link_sim import (
     simulate_photonic_schedule_mc,
     benchmark_plan_photonic_wallclock,
 )
+from .parametric_ansatz import (
+    ParametricOperator,
+    CompiledParametricBlock,
+    ParametricAllocationSnapshot,
+    ParametricDistributedAnsatz,
+    build_qaoa_parametric_ansatz,
+    build_uccsd_fermionic_pool,
+    run_distributed_adapt_vqe,
+)
 
 __all__ = [
     "Dyadic",
@@ -238,4 +247,11 @@ __all__ = [
     "distillation_plan",
     "simulate_photonic_schedule_mc",
     "benchmark_plan_photonic_wallclock",
+    "ParametricOperator",
+    "CompiledParametricBlock",
+    "ParametricAllocationSnapshot",
+    "ParametricDistributedAnsatz",
+    "build_qaoa_parametric_ansatz",
+    "build_uccsd_fermionic_pool",
+    "run_distributed_adapt_vqe",
 ]

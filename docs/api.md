@@ -40,6 +40,22 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.hamilton.rus.evaluate_plan_rus_vs_cat_vs_hybrid
 
+::: hdh.hamilton.dynamic_migration.optimize_dynamic_teledata_telegate
+
+::: hdh.hamilton.fermion_mappings.mo_integrals_to_mapped_hamilton_proc
+
+::: hdh.hamilton.double_factorization.compile_distributed_double_factorization
+
+::: hdh.hamilton.photonic_link_sim.benchmark_plan_photonic_wallclock
+
+::: hdh.hamilton.block_mps.BlockMPS
+
+::: hdh.hamilton.parametric_ansatz.ParametricDistributedAnsatz
+
+::: hdh.hamilton.parametric_ansatz.build_qaoa_parametric_ansatz
+
+::: hdh.hamilton.parametric_ansatz.run_distributed_adapt_vqe
+
 ## Visualization
 
 ::: hdh.visualize.plot_hdh
