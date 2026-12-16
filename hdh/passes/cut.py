@@ -171,7 +171,8 @@ def kahypar_cutter(
     if not hedge_pins:
         # Purely disconnected qubits: just pack sequentially.
         partitions = [set() for _ in range(k)]
-        qubit_block = {q: i % k for i, q in enumerate(qubit_list)}
+        slots = [b for used in range(int(max(caps))) for b in range(k) if caps[b] > used]
+        qubit_block = dict(zip(qubit_list, slots))
         for q, b in qubit_block.items():
             partitions[b].update(qubit_nodes[q])
         for nid, b in _attach_classical(hdh, classical_nodes, qubit_block).items():
@@ -443,8 +444,9 @@ def _push_next_valid_neighbors(hdh, node: str, frontier: List[Tuple[int, int, st
 
 
 def _normalise_caps(cap, k: int) -> List[int]:
-    """Per-device capacities from an int (shared) or a length-k sequence."""
-    if isinstance(cap, int):
+    """Per-device capacities from one number (shared) or a length-k sequence."""
+    cap = getattr(cap, "tolist", lambda: cap)()  # NumPy scalars and arrays
+    if isinstance(cap, (int, float)):
         return [cap] * k
     caps = [int(c) for c in cap]
     if len(caps) != k:

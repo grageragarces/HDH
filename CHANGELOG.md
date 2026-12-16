@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
+
+Partitioned circuits can now be turned into runnable distributed circuits and
+simulated with noisy links, the partitioners support devices of different sizes,
+and `hdh.hamilton` compiles variational circuits such as QAOA and ADAPT-VQE.
+
+**Upgrading:** `telegate()` now takes four qubits instead of three, see below.
+Other existing calls work as before.
 
 ### Added
 
@@ -11,7 +18,14 @@
   (#43). It needs the new `aer` extra: `pip install 'hdh[aer]'`.
 - `compute_cut` and `kahypar_cutter` accept one capacity per device, for devices
   of different sizes. `compute_cut` also takes a matrix of network distances
-  (`dist`) and then avoids cuts between distant devices.
+  (`dist`) and then favours cuts between nearby devices.
+- `hdh.hamilton.ParametricDistributedAnsatz` compiles a parametric circuit once,
+  then works out the Bell pairs and cuts again for each new set of angles without
+  repartitioning (#85). Build one with `build_qaoa_parametric_ansatz`, or use
+  `build_uccsd_fermionic_pool` and `run_distributed_adapt_vqe`, a version of
+  ADAPT-VQE that also weighs the communication each operator costs.
+- `block_mps_canonicalize_and_entropies` also returns the Rényi-1/2 entropy
+  between devices (#85).
 
 ### Fixed
 
@@ -24,6 +38,14 @@
   a conditional multi-qubit gate could run before gates it depends on.
 - `to_qiskit` restores the angles of `u1` and `u2` gates, and keeps `reset`
   instead of skipping it.
+
+### Documentation
+
+- `docs/models.md` explains distributed circuits and noisy links, with circuit
+  diagrams of teledata and telegate. `docs/passes.md` covers device sizes and
+  network distances, and `docs/hamilton.md` covers parametric circuits.
+- Formulas are rendered on the docs site, and the JOSS paper is listed under
+  related publications.
 
 ## 1.1.0
 
