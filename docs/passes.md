@@ -249,6 +249,8 @@ The quality of a partition is determined by the number of cut hyperedges, that i
 * Counts a hyperedge as "cut" if its pins (nodes) are distributed across 2 or more bins (nodes in no bin are ignored)
 * Returns the cut counts separately, as `(quantum_cuts, classical_cuts)`
 
+The number of Bell pairs a distributed circuit really uses can differ. It is higher for a swap, which takes two pairs, and lower when [gates share Bell pairs](models.md#sharing-bell-pairs-between-gates). `to_distributed_qiskit(...).ebits` gives the exact number.
+
 `weighted_cost` combines that pair into a single number: quantum hyperedges count as 10 and classical hyperedges count as 1 (you can modify these values in the source code, but if you would like this to be adjustable please feel free to open an issue).
 
 ### `_cut_edges_unweighted`

@@ -3,6 +3,7 @@ Regenerates the communication primitive circuits shown in docs/models.md:
 
     docs/img/teledata.svg    hdh.passes.primitives.teledata()
     docs/img/telegate.svg    hdh.passes.primitives.telegate()
+    docs/img/shared_pair.svg to_distributed_qiskit(..., share_pairs=True), for two CNOTs
 
 The circuits are drawn from the library's own functions, so rerun this after
 changing them. Needs Qiskit's drawer:  pip install pylatexenc
@@ -16,6 +17,7 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, Rectangle
 from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
 
+from hdh.converters import from_qiskit, to_distributed_qiskit
 from hdh.passes.primitives import teledata, telegate
 
 OUT = os.path.join(os.path.dirname(__file__), "..", "docs", "img")
@@ -63,6 +65,18 @@ def draw(primitive, qpus, filename):
     plt.close(fig)
 
 
+def two_gates_one_pair():
+    """Two CNOTs with the same control, whose targets are on the other QPU."""
+    qc = QuantumCircuit(3)
+    qc.cx(0, 1)
+    qc.cx(0, 2)
+    return to_distributed_qiskit(
+        from_qiskit(qc), [{"q0"}, {"q1", "q2"}], share_pairs=True).circuit
+
+
 if __name__ == "__main__":
     draw(teledata(), [[(0, "state"), (1, "bell_a")], [(2, "bell_b")]], "teledata.svg")
     draw(telegate(), [[(0, "control"), (2, "bell_a")], [(3, "bell_b"), (1, "target")]], "telegate.svg")
+    draw(two_gates_one_pair(),
+         [[(0, "control"), (3, "bell_a")], [(4, "bell_b"), (1, "target_1"), (2, "target_2")]],
+         "shared_pair.svg")

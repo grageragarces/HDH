@@ -22,6 +22,10 @@
   automatic joint multi-gate LOCC batching (`joint_cutting=True`), F2-rank seam
   compression, `O(r)` analytic Monte Carlo sampling, exact enumeration, and
   `expectation_value` estimators (#117).
+- `to_distributed_qiskit(..., share_pairs=True)` lets gates share entangled pairs (#99). If
+  a qubit controls several gates on the same other device, one pair is enough for all of
+  them, until the qubit changes. A 16-qubit QFT over two devices takes 8 pairs instead of
+  64, but needs more communication qubits. It is off by default.
 - `from_cirq` supports gates that depend on a measurement, such as
   `cirq.X(q).with_classical_controls("m")` (#110).
 - `to_pennylane` converts all of Qiskit's standard gates (#111), and `to_qiskit` converts
