@@ -7,6 +7,11 @@ exact O(R * E_tot) 0-1 Knapsack hybrid TeleGate + LO Pauli cutting allocation,
 and multi-backend lowering (Qiskit / OpenQASM 3, native ``hdh.models.mbqc.MBQC``,
 and certified Pi_k^meas Adaptive RUS) directly inside HDH.
 
+Named after Hamilton, from J. Carette, C. Heunen, R. Kaarsgaard, N. J. Ross and A. Sabry,
+"A Complete Calculus for Hamiltonian Quantum Programming", arXiv:2611.08675 (2026). Theorem 32
+and Proposition 33, cited throughout this package, are from that paper. The other papers it
+builds on are listed in docs/hamilton.md.
+
 Examples:
     >>> from hdh.hamilton import Dyadic, HamiltonProc, compile_hamilton_dqc
     >>> proc = HamiltonProc(4, [(Dyadic(1, 2), "XXII"), (Dyadic(1, 3), "IIZZ"), (Dyadic(1, 4), "IXXI")])

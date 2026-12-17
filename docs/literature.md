@@ -17,6 +17,12 @@ If you use HDH in your work, please cite it:
 }
 ```
 
+**Related research** on when splitting a quantum computation across devices is worth it:
+
+* [arXiv:2610.04393](https://arxiv.org/abs/2610.04393) (2026): Structural Conditions for Distributed Quantum Advantage, by S. Drăgoi, M. Gragera Garcés and L. Pira
+
+The papers behind the Hamiltonian compiler are listed [in its guide](hamilton.md#papers-behind-this-package).
+
 HDHs and associated projects have been presented at the following **conferences**:
 
 * [SIGCOMM25](https://conferences.sigcomm.org/sigcomm/2025/) POSTER: Distributed Quantum Computing Across Heterogeneous Hardware with Hybrid Dependency Hypergraphs
