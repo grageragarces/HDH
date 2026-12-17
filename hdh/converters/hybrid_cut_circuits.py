@@ -232,6 +232,19 @@ def _mbqc_cz_options() -> List[_CutOption]:
     ]
 
 
+def _mbqc_wire_cut_options() -> List[_CutOption]:
+    """Exact 5-option LOCC MBQC wire-cut QPD (0.00e+00 superop error, gamma = 3):
+    I = Delta_Z(feedforward) + 0.5*(M_X->|+> - M_X->|-> + M_Y->|+i> - M_Y->|-i>).
+    """
+    return [
+        _CutOption("mbqc_wire", ("Z", "feedforward"), 1.0),
+        _CutOption("mbqc_wire", ("X", "plus"), 0.5),
+        _CutOption("mbqc_wire", ("X", "minus"), -0.5),
+        _CutOption("mbqc_wire", ("Y", "plus_i"), 0.5),
+        _CutOption("mbqc_wire", ("Y", "minus_i"), -0.5),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # 2. Local Qiskit Helpers for QPD Gate & Wire Operations
 # ---------------------------------------------------------------------------
@@ -996,6 +1009,7 @@ def to_hybrid_distributed_graphix(
     """
     from graphix import command
     from graphix.measurements import Measurement
+    from graphix.states import BasicStates
     from hdh.converters.graphix_converter import (
         DistributedPattern,
         _PatternDistributor,
@@ -1040,34 +1054,43 @@ def to_hybrid_distributed_graphix(
             self.commands.append(command.M(anc, Measurement.X))
             self.sign_nodes.append(anc)
 
-        def _entangling_step(self, edge: Hyperedge, time: int) -> None:
-            if not _is_circuit_cut_edge(self.hdh, edge):
-                super()._entangling_step(edge, time)
-                return
+        def _next_opt(self, opts: List[_CutOption]) -> _CutOption:
+            if self.collect_mode:
+                self.collected_opts.append(opts)
+                return opts[0]
+            assert self._iter is not None
+            return next(self._iter)
 
-            new_state = max(edge, key=self.hdh.time_map.__getitem__)
-            wires = {self.hdh.wire_of[n] for n in edge}
-            qubit = int(self.hdh.wire_of[new_state][1:])
-            (other,) = (int(w[1:]) for w in wires if w != self.hdh.wire_of[new_state])
+        def _cut_move(self, qubit: int, time: int) -> None:
+            """Replace a cross-device teledata move with the exact 5-option LOCC wire-cut QPD (gamma=3, 0 ebits)."""
+            (source, old), (target, new) = self.route[qubit][:2]
+            opt = self._next_opt(_mbqc_wire_cut_options())
+            meas_basis, prep = opt.actions
+            if meas_basis == "Z":
+                self.commands.append(command.M(old, Measurement.Z))
+                self.commands.append(command.N(new, BasicStates.ZERO))
+                self._send({old}, target, time)
+                self.commands.append(command.X(new, {old}))
+            elif meas_basis == "X":
+                self.commands.append(command.M(old, Measurement.X))
+                self.sign_nodes.append(old)
+                self.commands.append(command.N(new))
+                if prep == "minus":
+                    self._local_rz_gadget(new, target, 1.0)
+            else:  # meas_basis == "Y"
+                self.commands.append(command.M(old, Measurement.Y))
+                self.sign_nodes.append(old)
+                self.commands.append(command.N(new))
+                self._local_rz_gadget(new, target, 0.5 if prep == "plus_i" else -0.5)
+            self.route[qubit].pop(0)
 
-            source = self.route[qubit][0][0]
-            moves = self._device(new_state) != source
-            if moves:
-                self._move(qubit, time)
-
-            (dev_a, node_a), (dev_b, node_b) = self.route[other][0], self.route[qubit][0]
+        def _cut_entangle(self, a: int, b: int) -> None:
+            """Apply CZ locally if on the same device, else replace with the exact 6-option CZ QPD (gamma=3, 0 ebits)."""
+            (dev_a, node_a), (dev_b, node_b) = self.route[a][0], self.route[b][0]
             if dev_a == dev_b:
                 self._cz(node_a, node_b)
                 return
-
-            opts = _mbqc_cz_options()
-            if self.collect_mode:
-                self.collected_opts.append(opts)
-                opt = opts[0]
-            else:
-                assert self._iter is not None
-                opt = next(self._iter)
-
+            opt = self._next_opt(_mbqc_cz_options())
             act_a, act_b = opt.actions
             for node, dev, act in ((node_a, dev_a, act_a), (node_b, dev_b, act_b)):
                 if act == "I":
@@ -1080,6 +1103,25 @@ def to_hybrid_distributed_graphix(
                     self._local_rz_gadget(node, dev, 1.0)
                 elif act == "M":
                     self._local_mz_gadget(node, dev)
+
+        def _entangling_step(self, edge: Hyperedge, time: int) -> None:
+            if not _is_circuit_cut_edge(self.hdh, edge):
+                super()._entangling_step(edge, time)
+                return
+
+            new_state = max(edge, key=self.hdh.time_map.__getitem__)
+            wires = {self.hdh.wire_of[n] for n in edge}
+            qubit = int(self.hdh.wire_of[new_state][1:])
+            (other,) = (int(w[1:]) for w in wires if w != self.hdh.wire_of[new_state])
+
+            source = self.route[qubit][0][0]
+            moves = self._device(new_state) != source
+            together = self.route[other][0][0] == source
+            if moves and not together:
+                self._cut_move(qubit, time)
+            self._cut_entangle(other, qubit)
+            if moves and together:
+                self._cut_move(qubit, time)
 
     # Probe to discover cut E edges
     probe = _HybridPatternDistributor(None)

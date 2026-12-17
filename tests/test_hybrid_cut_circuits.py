@@ -431,14 +431,69 @@ def test_exact_graphix_mbqc_hybrid_pattern_reconstruction():
 
     assert np.allclose(rho_qpd, rho_exact, atol=1e-12)
 
-    # 2. End-to-end Graphix CNOT circuit -> from_graphix -> hybrid_knapsack_cutter -> sampled patterns
+    # 2. Exact density-matrix reconstruction proof on a cut teledata wire move (0.00 error!)
+    from graphix.measurements import Measurement
+
+    states = sorted(hdh_cz.nodes, key=lambda n: (hdh_cz.wire_of[n], hdh_cz.time_map[n]))
+    hyb_move = apply_hybrid_cut(
+        hdh_cz, [{states[0], states[1]}, {states[2]}], max_gamma_sq=10.0, cutting_mode="locc"
+    )
+    assert hyb_move.total_ebits == 1 and hyb_move.remaining_ebits == 0
+    emitted_move = to_hybrid_distributed_graphix(hyb_move, exact=True)
+    assert emitted_move.bell_pairs == 0
+    assert emitted_move.gamma == pytest.approx(3.0, rel=1e-9)
+    assert len(emitted_move.patterns) == 5
+    for dp in emitted_move.patterns:
+        for cmd in dp.pattern:
+            if isinstance(cmd, command.E):
+                a, b = cmd.nodes
+                assert dp.device_of[a] == dp.device_of[b]
+
+    psi_mat = orig_out.reshape(2, 2)
+    rho1 = psi_mat.T @ psi_mat.conj()
+    ketp = np.array([1.0, 1.0], dtype=complex) / math.sqrt(2.0)
+    ketpi = np.array([1.0, 1.0j], dtype=complex) / math.sqrt(2.0)
+    p0_z = float(np.real(rho1[0, 0]))
+    p0_x = float(np.real(ketp.conj() @ rho1 @ ketp))
+    p0_y = float(np.real(ketpi.conj() @ rho1 @ ketpi))
+    rho_move = np.zeros_like(rho_exact)
+    for dp, w, snodes in zip(emitted_move.patterns, emitted_move.weights, emitted_move.sign_nodes):
+        pat = dp.pattern
+        old_node = pat.input_nodes[1]
+        meas_cmds = [cmd for cmd in pat if isinstance(cmd, command.M)]
+        meas_nodes = [cmd.node for cmd in meas_cmds]
+        meas_by_node = {cmd.node: cmd.measurement for cmd in meas_cmds}
+        for bits in itertools.product((0, 1), repeat=len(meas_nodes)):
+            branch = dict(zip(meas_nodes, bits))
+            prob = 1.0
+            for mnode, bval in branch.items():
+                if mnode == old_node:
+                    m = meas_by_node[mnode]
+                    p0 = p0_z if m == Measurement.Z else (p0_x if m == Measurement.X else p0_y)
+                    prob *= p0 if bval == 0 else (1.0 - p0)
+                else:
+                    prob *= 0.5
+            if prob < 1e-15:
+                continue
+            out = pat.simulate(
+                input_state=GxStatevector(psi_in),
+                branch_selector=FixedBranchSelector(branch),
+                optimized=False,
+            ).flatten()
+            sign_factor = (-1.0) ** sum(branch[n] for n in snodes)
+            rho_move += w * prob * sign_factor * np.outer(out, out.conj())
+    assert np.allclose(rho_move, rho_exact, atol=1e-12)
+
+    # 3. End-to-end Graphix CNOT circuit -> from_graphix -> hybrid_knapsack_cutter -> sampled patterns
     gc = GxCircuit(2)
     gc.ry(0, 0.7)
     gc.rx(1, 0.9)
     gc.cnot(0, 1)
     cnot_pat = gc.transpile().pattern
     hdh_cnot = from_graphix(cnot_pat)
-    hyb_cnot = hybrid_knapsack_cutter(hdh_cnot, k=2, cap=2, max_gamma_sq=100.0)
+    hyb_cnot = hybrid_knapsack_cutter(
+        hdh_cnot, k=2, cap=math.ceil(cnot_pat.n_node / 2) + 2, max_gamma_sq=100.0
+    )
     assert hyb_cnot.remaining_ebits < hyb_cnot.total_ebits
 
     emitted_mc = to_hybrid_distributed_graphix(hyb_cnot, shots=50, seed=42)
