@@ -470,7 +470,44 @@ By default the option needing fewest Bell pairs is chosen for each gate; pass ``
 
 In the circuit, QPU ``i`` owns the registers ``qpu<i>`` (its qubits) and ``qpu<i>_comm`` (its Bell pair halves, which come on top of the capacity given to the partitioner). ``distributed.to_hdh()`` returns the distributed circuit as an HDH, along with the nodes of each QPU.
 
-A Bell pair is never shared between gates, so the count is what the partition costs without further optimisation.
+### Sharing Bell pairs between gates
+
+By default, every cut gate gets its own Bell pair. But if a qubit controls several gates on the same other QPU, one pair can serve all of them. Turn this on with ``share_pairs=True``:
+
+```python
+from qiskit import QuantumCircuit
+from hdh.converters import from_qiskit, to_distributed_qiskit
+
+qc = QuantumCircuit(3)
+qc.cx(0, 1)
+qc.cx(0, 2)
+
+hdh = from_qiskit(qc)
+partitions = [{"q0"}, {"q1", "q2"}]  # qubit 0 on one QPU, qubits 1 and 2 on the other
+
+separate = to_distributed_qiskit(hdh, partitions)
+shared = to_distributed_qiskit(hdh, partitions, share_pairs=True)
+print(separate.ebits, shared.ebits)  # 2 1
+print(shared.circuit.draw())
+```
+
+It works like telegate above, except that ``bell_b``, the copy of the control, is used for both CNOTs before it is undone:
+
+![One Bell pair for two CNOTs](img/shared_pair.svg){ width=700 }
+
+A copy works until its qubit changes: when the qubit is measured, moves to another QPU, or takes part in a gate as more than a control. After that, the next gate needs a new pair.
+
+How much this saves depends on the circuit. It is a lot for the quantum Fourier transform (QFT), where every qubit controls many gates. With half of the qubits on each QPU:
+
+| Circuit | Bell pairs | With ``share_pairs=True`` |
+|---|---|---|
+| 8-qubit QFT | 16 | 4 |
+| 16-qubit QFT | 64 | 8 |
+
+Sharing never uses more Bell pairs, but there are two things to know:
+
+* **It needs more communication qubits.** A copy takes up a qubit in ``qpu<i>_comm`` until its last gate. For the 16-qubit QFT, one QPU needs 8 of these qubits instead of 1. Copies also wait longer, and real qubits lose coherence while they wait.
+* **``cost`` doesn't know about it.** ``cost`` counts every cut link, and cutters such as ``compute_cut`` minimise that count. To see which of two partitions needs fewer Bell pairs with sharing, build both circuits and compare their ``ebits``.
 
 ### Simulating noisy links
 

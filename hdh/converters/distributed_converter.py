@@ -16,8 +16,9 @@ from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
 from qiskit.circuit import Clbit, Gate, Qubit
 from qiskit.quantum_info import Operator
 
+from hdh.converters._pair_sharing import Copy, Option, choose_options
 from hdh.converters.qiskit_converter import (
-    _check_is_circuit, _ordered_operations, _parse_cbit, _parse_qubit, _rebuild_gate, from_qiskit,
+    _check_is_circuit, _Operation, _ordered_operations, _parse_cbit, _parse_qubit, _rebuild_gate, from_qiskit,
 )
 from hdh.hdh import EdgeRole, HDH, Hyperedge, NodeID, _coerce
 from hdh.passes.primitives import (
@@ -36,7 +37,7 @@ class Communication:
             the bit.
         target: Device receiving it.
         wire: The HDH wire concerned, e.g. ``"q0"`` or ``"c1"``.
-        time: Timestep, in the HDH, of the operation that needs the transfer.
+        time: Timestep, in the HDH, of the first operation that needs the transfer.
     """
     kind: str
     source: int
@@ -219,6 +220,7 @@ def to_distributed_qiskit(
     hdh: HDH,
     partitions: Sequence[Set[str]],
     primitives: Iterable[Union[EdgeRole, str]] = (EdgeRole.TELEDATA, EdgeRole.TELEGATE),
+    share_pairs: bool = False,
 ) -> DistributedCircuit:
     """Build one runnable circuit from a partitioned HDH, inserting the
     communication its cuts need.
@@ -229,12 +231,16 @@ def to_distributed_qiskit(
       (telegate); any other is teleported there and, if needed, back. The device
       needing fewest Bell pairs is chosen.
 
-    Every cut is handled on its own: a Bell pair is never shared between gates.
-    Each cut quantum hyperedge therefore takes at least one Bell pair, and
-    exactly one for a qubit changing device between gates or a two-qubit
-    controlled gate across two devices. It takes more for a gate with no control
-    (e.g. swap), spanning three devices, or during which several qubits change
-    device.
+    By default every cut is handled on its own, with its own Bell pairs. Each cut
+    quantum hyperedge therefore takes at least one Bell pair, and exactly one
+    for a qubit changing device between gates or a two-qubit controlled gate
+    across two devices. It takes more for a gate with no control (e.g. swap),
+    spanning three devices, or during which several qubits change device.
+
+    With `share_pairs`, a control is shared only once for all the gates that use
+    it on another device, until the qubit changes: when a gate uses it as more
+    than a control, it is measured or it changes device. This never takes more
+    Bell pairs, and can take fewer than `hdh.passes.cut.cost` counts.
 
     Args:
         hdh: An HDH of a circuit, e.g. from `from_qiskit`.
@@ -242,6 +248,7 @@ def to_distributed_qiskit(
             `metis_telegate`.
         primitives: The quantum primitives allowed: ``"teledata"``,
             ``"telegate"`` or both (default).
+        share_pairs: Whether gates can share Bell pairs. Only telegate can.
 
     Raises:
         NotImplementedError: If the HDH isn't a circuit, or uses a gate that
@@ -258,9 +265,19 @@ def to_distributed_qiskit(
         (1, 2)
         >>> [(c.kind, c.source, c.target) for c in result.communications]
         [('telegate', 0, 1)]
+
+        Two gates with the same control, with and without sharing:
+
+        >>> qc = QuantumCircuit(3)
+        >>> _ = qc.cx(0, 1); _ = qc.cx(0, 2)
+        >>> hdh, partitions = from_qiskit(qc), [{"q0"}, {"q1", "q2"}]
+        >>> to_distributed_qiskit(hdh, partitions).ebits
+        2
+        >>> to_distributed_qiskit(hdh, partitions, share_pairs=True).ebits
+        1
     """
     allowed = {_coerce(EdgeRole, p, "communication primitive") for p in primitives}
-    return _Distributor(hdh, partitions, allowed).run()
+    return _Distributor(hdh, partitions, allowed, share_pairs).run()
 
 
 def _device_of_each(partitions: Sequence[Set[str]]) -> Dict[str, int]:
@@ -293,9 +310,16 @@ def _copyable_qubits(gate: Gate) -> Set[int]:
 class _Distributor:
     """State of one `to_distributed_qiskit` call."""
 
-    def __init__(self, hdh: HDH, partitions: Sequence[Set[str]], allowed: Set[str]):
+    def __init__(
+        self,
+        hdh: HDH,
+        partitions: Sequence[Set[str]],
+        allowed: Set[str],
+        share_pairs: bool = False,
+    ):
         self.hdh = hdh
         self.allowed = allowed
+        self.share_pairs = share_pairs
         self.part_of = _device_of_each(partitions)
         _check_is_circuit(hdh, "distributed")
 
@@ -339,11 +363,18 @@ class _Distributor:
         self.measured: Set[Qubit] = set()  # need a reset before reuse
         self.corrections: List[Clbit] = []
         self.knows_bit: Dict[int, Tuple[int, Set[int]]] = {}  # bit -> (origin, devices)
+        self.copies: Dict[Tuple[int, int], Qubit] = {}  # (qubit, device) -> its copy there
+        # With `share_pairs`, for each cut gate: where it runs, the operands it uses a
+        # copy of, and those whose copy a later gate needs too.
+        self.plan: Dict[_Operation, Tuple[int, Set[int], Set[int]]] = {}
         self.communications: List[Communication] = []
         self.edge_roles: Dict[Hyperedge, str] = {}
 
     def run(self) -> DistributedCircuit:
-        for op in _ordered_operations(self.hdh):
+        operations = _ordered_operations(self.hdh)
+        if self.share_pairs:
+            self.plan = self._plan_sharing(operations)
+        for op in operations:
             if op.name == "measure":
                 self._measure(op)
             elif len(op.qubits) == 1:
@@ -418,21 +449,27 @@ class _Distributor:
         after = [self._advance(q, gate_time, role=None) for q in op.qubits]
         edge |= {self.node_at[q] for q in op.qubits}
 
-        device, shared = self._plan(op, gate, before, after)
+        if op in self.plan:
+            device, shared, needed_later = self.plan[op]
+        else:
+            (device, shared), needed_later = self._plan(op, gate, before, after), set()
         if len({*before, *after}) > 1:
             role = EdgeRole.TELEGATE if shared else EdgeRole.TELEDATA
             self.edge_roles[frozenset(edge)] = role.value
 
-        copies = {}
+        operands = []
         for i, q in enumerate(op.qubits):
-            if i in shared:
-                copies[i] = self._share(q, device, gate_time)
-            else:
+            if i not in shared:
                 self._move(q, device, gate_time)
-        operands = [copies[i] if i in copies else self.at[q][1] for i, q in enumerate(op.qubits)]
+                operands.append(self.at[q][1])
+            else:
+                if (q, device) not in self.copies:
+                    self.copies[q, device] = self._share(q, device, gate_time)
+                operands.append(self.copies[q, device])
         self._apply(op, gate, operands, device, gate_time)
-        for i, copy in copies.items():
-            self._unshare(op.qubits[i], copy, device)
+        for i in sorted(shared - needed_later):
+            q = op.qubits[i]
+            self._unshare(q, self.copies.pop((q, device)), device)
 
         for q, d in zip(op.qubits, after):
             self._move(q, d, gate_time)
@@ -446,8 +483,17 @@ class _Distributor:
         """
         if len({*before, *after}) == 1:
             return before[0], set()
+        options = self._options(op, _copyable_qubits(gate), before, after)
+        _, device, shared = min(
+            options, key=lambda option: (option[0] + len(option[2]), option[1]))
+        return device, shared
 
-        copyable = _copyable_qubits(gate) if EdgeRole.TELEGATE.value in self.allowed else set()
+    def _options(
+        self, op, copyable: Set[int], before: List[int], after: List[int]
+    ) -> List[Tuple[int, int, Set[int]]]:
+        """Each way to run a cut gate: ``(teleportations, device, operands shared by telegate)``."""
+        if EdgeRole.TELEGATE.value not in self.allowed:
+            copyable = set()
         options = []
         for device in sorted({*before, *after}):
             shared = {i for i in copyable if before[i] == after[i] != device}
@@ -456,14 +502,65 @@ class _Distributor:
                 for i, (b, a) in enumerate(zip(before, after)) if i not in shared
             )
             if moves == 0 or EdgeRole.TELEDATA.value in self.allowed:
-                options.append((len(shared) + moves, device, shared))
+                options.append((moves, device, shared))
         if not options:
             raise ValueError(
                 f"Gate '{op.name}' on qubits {list(op.qubits)} is cut in a way that needs the "
                 f"'teledata' primitive, which is not allowed."
             )
-        _, device, shared = min(options, key=lambda option: option[:2])
-        return device, shared
+        return options
+
+    def _plan_sharing(
+        self, operations: Sequence[_Operation]
+    ) -> Dict[_Operation, Tuple[int, Set[int], Set[int]]]:
+        """Choose where every cut gate runs, so that they can share Bell pairs."""
+        device_of = {q: device for q, (device, _) in self.at.items()}
+        version = dict.fromkeys(device_of, 0)  # of each qubit, see `Copy`
+
+        def go_to(q: int, time: int) -> int:
+            device = self._device(self.hdh.node_id(f"q{q}", time))
+            if device != device_of[q]:
+                device_of[q] = device
+                version[q] += 1
+            return device
+
+        cut_gates: List[_Operation] = []
+        options: List[List[Option]] = []
+        for op in operations:
+            if op.name == "measure":
+                version[op.qubits[0]] += 1
+                continue
+            gate = _rebuild_gate(op)
+            copyable = _copyable_qubits(gate) if isinstance(gate, Gate) else set()
+            end = op.qubit_times[0]
+            if len(op.qubits) > 1:
+                before = [go_to(q, end - 2) for q in op.qubits]
+                versions = [version[q] for q in op.qubits]
+                after = [go_to(q, end - 1) for q in op.qubits]
+                if len({*before, *after}) > 1:
+                    cut_gates.append(op)
+                    options.append([
+                        Option(device, moves, frozenset(
+                            Copy(op.qubits[i], versions[i], before[i], device) for i in shared))
+                        for moves, device, shared in self._options(op, copyable, before, after)
+                    ])
+            for i, q in enumerate(op.qubits):
+                go_to(q, end)
+                if i not in copyable:
+                    version[q] += 1
+
+        plan = {}
+        needed_later: Set[Copy] = set()
+        for op, option in reversed(list(zip(cut_gates, choose_options(options)))):
+            copied = {copy.qubit for copy in option.copies}
+            kept = {copy.qubit for copy in option.copies & needed_later}
+            plan[op] = (
+                option.device,
+                {i for i, q in enumerate(op.qubits) if q in copied},
+                {i for i, q in enumerate(op.qubits) if q in kept},
+            )
+            needed_later |= option.copies
+        return plan
 
     def _apply(self, op, gate: Gate, operands: List[Qubit], device: int, time: int) -> None:
         """Run `gate` on `device`, conditionally if `op` is."""
