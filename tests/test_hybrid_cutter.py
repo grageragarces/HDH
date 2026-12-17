@@ -365,3 +365,187 @@ def test_limit_hamiltonian_m_independent_vs_gate_level_depth_blowup():
     assert not res_c.is_m_independent
     assert res_c.remaining_ebits > 0
     assert res_c.total_ebits > res_hm.total_ebits
+
+
+# ---------------------------------------------------------------------------
+# 5. Edge Cases: Quarter-Turn Gates, SWAP, Wire Cuts, Distance Tie-Breaking,
+#    base_cutter='hamilton', Qiskit Interop, & Input Validation
+# ---------------------------------------------------------------------------
+
+
+def test_exact_quarter_turn_swap_periodicity_and_reset():
+    # Quarter-turn cs / csx: exact |sin(pi/4)| = 1/sqrt(2) -> LO gamma^2 = (1 + sqrt(2))^2
+    c_cs = Circuit()
+    c_cs.add_instruction("reset", [0])
+    c_cs.add_instruction("cs", [0, 1])
+    ok, kind = is_hybrid_cut_compatible(c_cs)
+    assert ok and kind == "circuit"
+    g_cs = c_cs.build_hdh()
+    p0 = {n for n in g_cs.nodes if g_cs.wire_of[n] == "q0"}
+    p1 = g_cs.nodes - p0
+    r_cs_lo = apply_hybrid_cut(g_cs, [p0, p1], max_gamma_sq=100.0, cutting_mode="lo")
+    expected_cs_g2 = (1.0 + math.sqrt(2.0)) ** 2
+    assert r_cs_lo.remaining_ebits == 0
+    assert r_cs_lo.gamma_sq == pytest.approx(expected_cs_g2, rel=1e-9)
+
+    # SWAP: 2 ebits, LO gamma^2 = 81, Joint-LOCC gamma^2 = 49
+    c_sw = Circuit()
+    c_sw.add_instruction("swap", [0, 1])
+    g_sw = c_sw.build_hdh()
+    p0_sw = {n for n in g_sw.nodes if g_sw.wire_of[n] == "q0"}
+    p1_sw = g_sw.nodes - p0_sw
+    r_sw_lo = apply_hybrid_cut(g_sw, [p0_sw, p1_sw], max_gamma_sq=100.0, cutting_mode="lo")
+    r_sw_jl = apply_hybrid_cut(g_sw, [p0_sw, p1_sw], max_gamma_sq=100.0, cutting_mode="joint_locc")
+    assert r_sw_lo.total_ebits == 2 and r_sw_lo.gamma_sq == pytest.approx(81.0, rel=1e-9)
+    assert r_sw_jl.total_ebits == 2 and r_sw_jl.gamma_sq == pytest.approx(49.0, rel=1e-9)
+
+    # Product angles (rzz(pi), rzz(-pi), cp(2*pi)) have Gamma^2 == 1.0; +/- symmetry holds
+    c_per = Circuit()
+    c_per.add_instruction("rzz", [0, 1], params=[math.pi])
+    c_per.add_instruction("cp", [0, 1], params=[2.0 * math.pi])
+    c_per.add_instruction("rzz", [0, 1], params=[-0.15])
+    g_per = c_per.build_hdh()
+    p0_p = {n for n in g_per.nodes if g_per.wire_of[n] == "q0"}
+    p1_p = g_per.nodes - p0_p
+    r_per1 = apply_hybrid_cut(g_per, [p0_p, p1_p], max_gamma_sq=1.0)
+    assert r_per1.ebits_saved == 2  # both product gates cut for free!
+    assert r_per1.gamma_sq == pytest.approx(1.0, abs=1e-12)
+    r_per_all = apply_hybrid_cut(g_per, [p0_p, p1_p], max_gamma_sq=10.0, cutting_mode="lo")
+    assert r_per_all.remaining_ebits == 0
+    assert r_per_all.gamma_sq == pytest.approx((1.0 + 2.0 * abs(math.sin(0.15))) ** 2, rel=1e-9)
+
+
+def test_wire_cut_teledata_and_inplace_isolation():
+    # Single-wire temporal split across two partitions:
+    #   - LO wire cut costs gamma^2 = 16.0
+    #   - Joint-LOCC wire cut costs gamma^2 = 9.0
+    #   - When kept entangled (max_gamma_sq=1.0), role is EdgeRole.TELEDATA
+    c = Circuit()
+    c.add_instruction("h", [0])
+    c.add_instruction("x", [0])
+    g = c.build_hdh()
+    nodes_sorted = sorted(g.nodes, key=lambda nid: g.time_map[nid])
+    p0 = {nodes_sorted[0]}
+    p1 = set(nodes_sorted[1:])
+    orig_tau = dict(g.tau)
+    orig_roles = dict(g.edge_role)
+
+    # inplace=False must leave original HDH untouched
+    r_lo = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=20.0, cutting_mode="lo", inplace=False)
+    r_jl = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=20.0, cutting_mode="joint_locc", inplace=False)
+    r_keep = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=1.0, cutting_mode="joint_locc", inplace=False)
+    assert dict(g.tau) == orig_tau
+    assert dict(g.edge_role) == orig_roles
+
+    assert r_lo.gamma_sq == pytest.approx(16.0, rel=1e-9)
+    assert r_jl.gamma_sq == pytest.approx(9.0, rel=1e-9)
+    assert r_keep.remaining_ebits == 1
+    assert r_keep.hdh.edge_role[r_keep.entangled_edges[0]] == EdgeRole.TELEDATA.value
+
+
+def test_distance_weighted_tie_breaking_and_comm_metrics_interop():
+    from hdh.passes import communication_metrics
+
+    # 3 QPUs with dist(0,1)=1 and dist(0,2)=10; two identical CX gates crossing (0,1) and (0,2).
+    # At max_gamma_sq=15.0 (only 1 CX fits, Gamma^2=9), the Knapsack MUST cut the distant (0,2) link!
+    c = Circuit()
+    c.add_instruction("cx", [0, 1])
+    c.add_instruction("cx", [0, 2])
+    g = c.build_hdh()
+    p0 = {n for n in g.nodes if g.wire_of[n] == "q0"}
+    p1 = {n for n in g.nodes if g.wire_of[n] == "q1"}
+    p2 = {n for n in g.nodes if g.wire_of[n] == "q2"}
+    dist = [
+        [0.0, 1.0, 10.0],
+        [1.0, 0.0, 1.0],
+        [10.0, 1.0, 0.0],
+    ]
+    res = apply_hybrid_cut(g, [p0, p1, p2], max_gamma_sq=15.0, dist=dist)
+    assert res.ebits_saved == 1
+    assert res.remaining_ebits == 1
+    assert res.weighted_ebits_saved == pytest.approx(10.0, rel=1e-9)
+    # communication_metrics (quantum_only=True) sees only the remaining 1 physical Bell pair!
+    metrics = communication_metrics(res.hdh, res.partitions, quantum_only=True)
+    assert metrics["total_cut_pairs"] == 1
+    assert metrics["pair_demand"] == {(0, 1): 1}
+
+
+def test_base_cutter_hamilton_summary_and_validation_errors():
+    proc = HamiltonProc(
+        4,
+        [
+            (Dyadic(1, 2), "ZZII"),
+            (Dyadic(1, 2), "IIZZ"),
+            (Dyadic(1, 3), "IZZI"),
+            (Dyadic(1, 64), "IXXI"),
+        ],
+    )
+    # Uncompiled HamiltonModel via base_cutter="hamilton"
+    res_raw = hybrid_knapsack_cutter(
+        HamiltonModel(proc), k=2, cap=2, base_cutter="hamilton", max_gamma_sq=100.0
+    )
+    assert res_raw.model_kind == "hamilton" and res_raw.is_m_independent
+    assert "Bell pairs" in res_raw.summary() and "m-independent" in res_raw.summary()
+
+    # Pre-compiled HamiltonModel via base_cutter="hamilton"
+    plan = compile_hamilton_dqc(proc, capacities=(2, 2))
+    res_plan = hybrid_knapsack_cutter(
+        HamiltonModel.from_compiled_plan(plan),
+        k=2,
+        cap=2,
+        base_cutter="hamilton",
+        max_gamma_sq=100.0,
+    )
+    assert res_plan.is_m_independent
+    assert int(round(hdh_cut_cost(res_plan.hdh, res_plan.partitions)[0])) == res_plan.remaining_ebits
+
+    # Empty / single-QPU trivial cases
+    c_empty = Circuit()
+    res_empty = hybrid_knapsack_cutter(c_empty, k=2, cap=2)
+    assert res_empty.total_ebits == 0 and res_empty.ebit_reduction_pct == 0.0
+
+    c_1qpu = Circuit()
+    c_1qpu.add_instruction("cx", [0, 1])
+    res_1qpu = hybrid_knapsack_cutter(c_1qpu, k=1, cap=2)
+    assert res_1qpu.total_ebits == 0 and res_1qpu.gamma_sq == 1.0
+
+    # Validation errors
+    g = c_1qpu.build_hdh()
+    with pytest.raises(ValueError, match="cutting_mode"):
+        apply_hybrid_cut(g, [g.nodes], cutting_mode="bogus")
+    with pytest.raises(ValueError, match="max_gamma_sq"):
+        apply_hybrid_cut(g, [g.nodes], max_gamma_sq=0.5)
+    with pytest.raises(ValueError, match="bell_fidelity"):
+        apply_hybrid_cut(g, [g.nodes], bell_fidelity=0.98)
+    with pytest.raises(ValueError, match="bell_fidelity"):
+        apply_hybrid_cut(g, [g.nodes], bell_fidelity=1.5, n_shots=1000)
+    with pytest.raises(ValueError, match="n_shots"):
+        apply_hybrid_cut(g, [g.nodes], bell_fidelity=0.98, n_shots=0)
+    with pytest.raises(ValueError, match="HamiltonModel"):
+        hybrid_knapsack_cutter(c_1qpu, k=1, cap=2, base_cutter="hamilton")
+    with pytest.raises(ValueError, match="base_cutter"):
+        hybrid_knapsack_cutter(c_1qpu, k=1, cap=2, base_cutter="unknown")
+
+
+def test_from_qiskit_end_to_end_hybrid_cutter():
+    qiskit = pytest.importorskip("qiskit")
+    from hdh.converters import from_qiskit
+
+    qc = qiskit.QuantumCircuit(4, 4)
+    qc.h(0)
+    qc.cx(0, 1)
+    qc.cx(2, 3)
+    qc.cp(0.12, 1, 2)
+    qc.cs(0, 3)
+    qc.measure(range(4), range(4))
+
+    g = from_qiskit(qc)
+    ok, kind = is_hybrid_cut_compatible(g)
+    assert ok and kind == "circuit"
+    res = hybrid_knapsack_cutter(g, k=2, cap=2, max_gamma_sq=100.0)
+    assert res.total_ebits >= 1
+    assert res.remaining_ebits < res.total_ebits
+    qc_cost, cc_cost = hdh_cut_cost(res.hdh, res.partitions)
+    assert int(round(qc_cost)) == res.remaining_ebits
+    assert int(round(cc_cost)) >= len(res.cut_edges)
+

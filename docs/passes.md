@@ -295,90 +295,175 @@ print(
 
 ## Hybrid Entanglement + Circuit-Cutting Partitioning
 
-Standard HDH partitioners (`compute_cut`, `kahypar_cutter`, `metis_telegate`) execute every cross-QPU quantum hyperedge using physical quantum communication (`EdgeRole.TELEGATE` / `EdgeRole.TELEDATA` Bell pairs). On modular hardware with noisy photonic links, however, pure entanglement accumulates link errors across every remote operation, while pure circuit cutting incurs exponential classical shot overhead ($\Gamma^2$).
+Standard HDH partitioners (`compute_cut`, `kahypar_cutter`, `metis_telegate`) treat every cross-partition quantum hyperedge as physical quantum communication (`EdgeRole.TELEGATE` / `EdgeRole.TELEDATA` Bell pairs). On real modular hardware, that creates a sharp trade-off:
 
-`hdh.passes.hybrid_cut` (re-exported in `hdh.passes.cut` and `hdh.passes`) introduces a **standard hybrid cutter** (`hybrid_knapsack_cutter`) and a **composable pass** (`apply_hybrid_cut` / `hybrid_cut=True`) that work on top of any HDH partitioner:
+* **Pure entanglement** avoids extra measurement shots ($\Gamma^2 = 1$), but every remote operation consumes a noisy, slow photonic Bell pair.
+* **Pure circuit cutting (gate/wire knitting)** uses zero Bell pairs, but simulating non-local gates purely via local operations and classical post-processing incurs an **exponential sampling overhead** ($\Gamma^2$) in the number of strong cuts.
 
-1. **Keep strong cross-QPU links entangled (`EdgeRole.TELEGATE` / `EdgeRole.TELEDATA`):** avoids exponential sampling overhead.
-2. **Classically cut weak cross-QPU links (`Realisation.PREDICTED`, `NodeType.CLASSICAL`):** removes noisy Bell pairs via quasiprobability decomposition (gate/wire knitting) inside a hard sampling-overhead cap $\Gamma^2 \le \text{max\_gamma\_sq}$ (or selects the noisy-RMSE-optimal trade-off given physical Bell-pair fidelity $F$ and shot budget $N$).
-3. **Exact `O(R * E_tot)` 0-1 Knapsack DP:** computes the exact Pareto frontier over saved Bell pairs under either independent local-operations cutting (`cutting_mode="lo"`) or per-QPU-pair joint classical-communication cutting (`cutting_mode="joint_locc"`, default), preserving exact live `hdh.passes.cut.cost` accounting.
+The hybrid partitioning utilities in `hdh/passes/hybrid_cut.py` (re-exported in `hdh.passes.cut` and `hdh.passes`) let you combine both in one pass. Given a partition across QPUs, the algorithm profiles every cross-partition quantum hyperedge by its Bell-pair cost $e_b$ and its exact cutting overhead, then solves a fast `O(R * E_tot)` **0-1 Knapsack dynamic program** to build the exact Pareto frontier of `(ebits_saved, Gamma^2)`:
 
-### Model Compatibility Matrix
+* **Strong cross-QPU links** stay on physical Bell pairs (`EdgeRole.TELEGATE` for multi-qubit gates, `EdgeRole.TELEDATA` for split wires, `Realisation.ACTUAL`).
+* **Weak cross-QPU links** are converted to classical quasiprobability cuts (`NodeType.CLASSICAL`, `Realisation.PREDICTED`), saving noisy Bell pairs for only a modest shot-count increase.
+* Live `hdh.passes.cut.cost(res.hdh, res.partitions)` and `hdh.passes.communication_metrics(res.hdh, res.partitions)` automatically reflect only the remaining physical Bell pairs.
 
-Hybrid cutting requires exact unitary / coupling metadata to compute quasiprobability overhead $\Gamma^2$. HDH enforces an explicit compatibility check (`is_hybrid_cut_compatible(model_or_hdh)`) whenever hybrid cutting is requested and raises a clear `ValueError` on incompatible models:
+Two cutting modes are supported:
 
-| HDH Model | Compatible? | Cutting Level & Overhead Scaling | Notes |
+* `cutting_mode="joint_locc"` *(default)*: uses exact per-QPU-pair joint classical-communication cutting (Schmitt–Piveteau–Sutter), where $k$ parallel `CX`/`CZ` cuts across a pair cost $\Gamma^2 = (2^{k+1}-1)^2$ instead of $3^{2k}$.
+* `cutting_mode="lo"`: uses independent strictly local cutting with no inter-QPU classical communication during circuit execution.
+
+---
+
+### Worked Example
+
+Consider a small 4-qubit circuit split across two 2-qubit QPUs — `QPU 0 = {q0, q1}` and `QPU 1 = {q2, q3}` — with two local `cx` gates and **three** cross-QPU gates of increasing strength:
+
+1. `rzz(0.05)` between `q1` and `q2` *(very weak coupling)*
+2. `rzz(0.15)` between `q0` and `q2` *(weak coupling)*
+3. `cx` between `q1` and `q3` *(maximally entangling)*
+
+Each cross-QPU gate costs `1` Bell pair (`total_ebits = 3`). Solving the exact 0-1 Knapsack over all `0..3` saved Bell pairs yields the Pareto frontier:
+
+| Bell pairs saved | Remaining Bell pairs | Gates cut | `LO` overhead ($\Gamma^2$) | `Joint-LOCC` overhead ($\Gamma^2$) |
+|---:|---:|---|---:|---:|
+| `0` | `3` | *(none — pure entanglement)* | `1.000` | `1.000` |
+| `1` | `2` | `rzz(0.05)` | `1.210` | `1.210` |
+| `2` | `1` | `rzz(0.05)`, `rzz(0.15)` | `2.041` | `1.999` |
+| `3` | `0` | `rzz(0.05)`, `rzz(0.15)`, `cx` | `18.371` | `14.650` |
+
+From this single exact frontier, the cutter adapts cleanly to your hardware regime:
+
+* **Shot-budget mode (`max_gamma_sq=10.0`):** cuts the two weak rotations and keeps the heavy `cx` entangled — cutting Bell pairs from **`3 -> 1`** (`-66.7%`) for only **`Gamma^2 = 1.999`**.
+* **Noisy-link RMSE mode (`bell_fidelity=0.96`, `n_shots=100_000`):** physical Bell-pair error outweighs shot variance, so the selector cuts all 3 (`0` Bell pairs, `Gamma^2 = 14.650`).
+* **Ultra-clean links (`bell_fidelity=0.999`, `n_shots=10_000`):** shot variance outweighs link noise, so the selector keeps all 3 gates entangled (`3` Bell pairs, `Gamma^2 = 1.000`).
+
+---
+
+### Model Compatibility & Explicit Checks
+
+Computing exact quasiprobability overhead requires knowing the unitary gate or Hamiltonian coupling on each cross-partition hyperedge. Whenever hybrid cutting is requested, HDH runs `is_hybrid_cut_compatible(model_or_hdh)` upfront and raises a clear `ValueError` if the model is not supported:
+
+| HDH Model | Compatible? | Overhead Scaling | Supported Operations & Notes |
 |---|---|---|---|
-| **`HamiltonModel`** | Yes (`"hamilton"`) | **Hamiltonian-level ($m$-independent $\Gamma^2$)** | Cuts symbolic Pauli / Cat-burst blocks above Trotterization; $\Gamma^2$ stays bounded uniformly for all Trotter depths $m \ge 0$. |
-| **`Circuit`** | Yes (`"circuit"`) | **Gate-level & wire cuts** | Supports `cx`, `cz`, `cy`, `ch`, `ecr`, `swap`, `iswap`, `rzz`, `rxx`, `ryy`, `rzx`, `crz`, `crx`, `cry`, `cp` (via `hdh.gate_params`), plus single-wire splits. Rejects opaque / $>2$-qubit gates unless explicit cutting metadata is provided. |
-| **`MBQC`** | Yes (`"mbqc"`) | **`E`-edge (`CZ`) & wire cuts** | Cuts cross-QPU `E` entangling edges ($\gamma_{\mathrm{LO}} = 3$, $\gamma_{\mathrm{Joint\text{-}LOCC}} = 2^{k+1}-1$ per QPU pair). |
-| **`QW`** | No (raises `ValueError`) | — | Coin (`K`) and shift (`R`) hyperedges lack explicit unitary coupling angles. |
-| **`QCA`** | No (raises `ValueError`) | — | Multi-neighbor `update` hyperedges lack explicit unitary decompositions. |
-| **Custom `HDH`** | Opt-in (`"custom"`) | Custom metadata | Any model can opt in by setting `hdh.edge_metadata[edge]["cut_log_gamma_sq"]` (and optional `"cut_alpha_locc"`). |
+| **`HamiltonModel`** | Yes (`"hamilton"`) | **$m$-independent $\Gamma^2$** | Cuts symbolic Pauli / Cat-burst blocks *above Trotterization*, so $\Gamma^2$ stays bounded uniformly for all Trotter depths $m \ge 0$. Supports `base_cutter="hamilton"`. |
+| **`Circuit`** *(and `from_qiskit`)* | Yes (`"circuit"`) | Gate & wire level | Supports 2-qubit Cliffords (`cx`, `cz`, `cy`, `ch`, `ecr`), quarter-turn controlled gates (`cs`, `csdg`, `csx`, `csxdg`), 2-ebit gates (`swap`, `iswap`, `dcx`), parameterized rotations (`rzz`, `rxx`, `ryy`, `rzx`, `crz`, `crx`, `cry`, `cp` via `hdh.gate_params`), single-qubit/reset ops, and wire splits. Rejects $>2$-qubit or opaque gates without explicit cutting metadata. |
+| **`MBQC`** | Yes (`"mbqc"`) | `E`-edge & wire level | Cuts cross-QPU `E` (`CZ`) entangling edges ($\gamma_{\mathrm{LO}}=3$, $\gamma_{\mathrm{Joint\text{-}LOCC}} = 2^{k+1}-1$ per QPU pair). |
+| **`QW`** | No (`ValueError`) | — | Coin (`K`) and shift (`R`) hyperedges do not carry explicit unitary coupling parameters. |
+| **`QCA`** | No (`ValueError`) | — | Multi-neighbor `update` hyperedges do not carry explicit unitary decompositions. |
+| **Custom `HDH`** | Opt-in (`"custom"`) | Custom metadata | Any model can opt in by storing `hdh.edge_metadata[edge]["cut_log_gamma_sq"]` (and optional `"cut_alpha_locc"`). |
 
-### Usage Examples
+---
 
-**1. Standalone standard cutter (`hybrid_knapsack_cutter`):**
+### Examples
+
+#### 1. Standalone hybrid cutter on a `Circuit`
 
 ```python
 from hdh.models.circuit import Circuit
-from hdh.passes.cut import hybrid_knapsack_cutter, cost, is_hybrid_cut_compatible
+from hdh.passes.cut import cost, hybrid_knapsack_cutter, is_hybrid_cut_compatible
 
 c = Circuit()
 c.add_instruction("cx", [0, 1])
 c.add_instruction("cx", [2, 3])
-c.add_instruction("rzz", [1, 2], params=[0.08])  # weak cross-QPU coupling
-c.add_instruction("cx", [0, 3])                  # strong cross-QPU coupling
+c.add_instruction("rzz", [1, 2], params=[0.05])
+c.add_instruction("rzz", [0, 2], params=[0.15])
+c.add_instruction("cx", [1, 3])
 
 ok, kind = is_hybrid_cut_compatible(c)
 assert ok and kind == "circuit"
 
 res = hybrid_knapsack_cutter(
-    c, k=2, cap=2, max_gamma_sq=100.0, cutting_mode="joint_locc"
+    c, k=2, cap=2, max_gamma_sq=10.0, cutting_mode="joint_locc"
 )
+print(res.summary())
+
+# Live HDH cost matches the remaining Bell pairs and classical cuts identically
 q_ebits, c_cuts = cost(res.hdh, res.partitions)
 assert int(round(q_ebits)) == res.remaining_ebits
-print(f"Bell pairs: {res.total_ebits} -> {res.remaining_ebits} (Gamma^2={res.gamma_sq:.2f})")
+assert int(round(c_cuts)) == len(res.cut_edges)
 ```
 
-**2. Composable option beyond existing cutters (`hybrid_cut=True` or `apply_hybrid_cut`):**
+#### 2. Option beyond existing cutters (`hybrid_cut=True` / `apply_hybrid_cut`)
+
+Hybrid cutting composes directly with `compute_cut`, `kahypar_cutter`, `kahypar_cutter_nodebalanced`, and `metis_telegate` (automatically lifting wire-level bins to HDH nodes), as well as `communication_metrics`:
 
 ```python
-from hdh.passes.cut import compute_cut, metis_telegate, apply_hybrid_cut
+from hdh.passes import communication_metrics
+from hdh.passes.cut import apply_hybrid_cut, compute_cut, metis_telegate
 
-# Directly enable hybrid cutting on compute_cut or metis_telegate
+# Option A: pass hybrid_cut=True directly to an existing cutter
 hdh_graph = c.build_hdh()
 partitions, hyb = compute_cut(
-    hdh_graph, k=2, cap=[2, 2], hybrid_cut=True, max_gamma_sq=100.0
+    hdh_graph, k=2, cap=[2, 2], hybrid_cut=True, max_gamma_sq=10.0
 )
 
-# Or apply as a post-partitioning pass with noisy-link RMSE selection
+# Option B: apply as a post-partitioning pass with noisy-link RMSE selection
 hdh_graph2 = c.build_hdh()
-bins, _, _, _ = metis_telegate(hdh_graph2, 2, 2)
+wire_bins, _, _, _ = metis_telegate(hdh_graph2, 2, 2)
 hyb_noisy = apply_hybrid_cut(
     hdh_graph2,
-    bins,
-    max_gamma_sq=1000.0,
-    bell_fidelity=0.97,
+    wire_bins,
+    max_gamma_sq=100.0,
+    bell_fidelity=0.96,
     n_shots=100_000,
 )
-print(hyb_noisy.selected_by, hyb_noisy.remaining_ebits, hyb_noisy.gamma_sq)
+# Quantum communication metrics only count the remaining physical Bell pairs
+metrics = communication_metrics(hyb.hdh, hyb.partitions, quantum_only=True)
+print(hyb_noisy.summary(), metrics["total_cut_pairs"])
 ```
+
+#### 3. `MBQC` patterns, `HamiltonModel`, and compatibility checks
+
+```python
+from hdh.hamilton import Dyadic, HamiltonProc
+from hdh.models.hamilton import HamiltonModel
+from hdh.models.mbqc import MBQC
+from hdh.models.qw import QW
+from hdh.passes.cut import hybrid_knapsack_cutter, is_hybrid_cut_compatible
+
+# MBQC: cuts cross-QPU E (CZ) edges under Joint-LOCC
+m = MBQC()
+for lbl in ("a0", "a1", "b0", "b1"):
+    m.add_operation("N", [], lbl)
+m.add_operation("E", ["a0", "a1"], "a1")
+m.add_operation("E", ["b0", "b1"], "b1")
+m.add_operation("E", ["a0", "b0"], "b0")
+m.add_operation("E", ["a1", "b1"], "b1")
+res_mbqc = hybrid_knapsack_cutter(m, k=2, cap=2, max_gamma_sq=100.0)
+print(res_mbqc.summary())  # 2 -> 0 Bell pairs, Gamma^2 = 49.0
+
+# HamiltonModel: pre-Trotter m-independent cutting via base_cutter="hamilton"
+proc = HamiltonProc(
+    4,
+    [(Dyadic(1, 2), "ZZII"), (Dyadic(1, 2), "IIZZ"), (Dyadic(1, 3), "IZZI"), (Dyadic(1, 64), "IXXI")],
+)
+res_ham = hybrid_knapsack_cutter(
+    HamiltonModel(proc), k=2, cap=2, base_cutter="hamilton", max_gamma_sq=100.0
+)
+assert res_ham.is_m_independent
+
+# Incompatible models fail fast with an explicit explanation
+w = QW()
+_ = w.add_coin("q0")
+ok, reason = is_hybrid_cut_compatible(w)
+assert not ok
+```
+
+---
 
 ### Structural Limits & When to Use Hybrid Cutting
 
-Hybrid cutting is not a silver bullet — its performance obeys strict information-theoretic boundaries:
+Hybrid cutting obeys well-defined theoretical boundaries; knowing when **not** to cut is just as important as knowing when to cut:
 
-* **High seam entanglement / shot-budget saturation:** Under `Joint-LOCC`, cutting $k$ maximally entangling `CX`/`CZ` gates across a QPU pair costs $\Gamma^2 = (2^{k+1}-1)^2$ (`9`, `49`, `225`, `961`, ...). On unweighted high-entanglement cuts (seam Rényi-$1/2$ entropy $S_{1/2} \gtrsim 2$ bits), a practical budget like $\Gamma^2 \le 100$ can absorb at most `2` full `CX`/`CZ` gates per pair; the Knapsack respects this hard cap and keeps the remaining links entangled.
-* **Noisy-link fidelity crossover:** When physical Bell links are noisy ($F \approx 0.96\text{--}0.98$) and shot budgets are moderate to large ($N \ge 10^5$), cutting weak cross-QPU edges reduces total RMSE substantially. When links are ultra-clean ($F \gtrsim 0.995$) and $N$ is small, pure entanglement avoids shot-variance blow-up.
-* **Hamiltonian-level vs. gate-level depth scaling:** On Trotterized gate-level `Circuit` models, cutting overhead compounds with circuit depth $2^m$. Use `HamiltonModel` (see [Distributed Hamiltonian Compilation](hamilton.md)) whenever simulating Hamiltonians so $\Gamma^2$ remains independent of Trotter depth $m$.
+* **Shot-budget saturation on high-entanglement cuts:** Under `Joint-LOCC`, cutting $k$ maximally entangling `CX`/`CZ` gates across a QPU pair costs $\Gamma^2 = (2^{k+1}-1)^2$ (`9`, `49`, `225`, `961`, ...). On dense unweighted workloads with high seam Rényi-$1/2$ entropy ($S_{1/2} \gtrsim 2$ bits), a practical budget like $\Gamma^2 \le 100$ absorbs at most `2` full `CX`/`CZ` gates per pair. The Knapsack respects the hard budget and keeps the rest entangled rather than letting shot counts explode.
+* **Noisy-link fidelity crossover:** Hybrid cutting wins clearly when photonic links are noisy ($F \approx 0.96\text{--}0.98$) and shot budgets are large ($N \ge 10^5$). When links are very clean ($F \gtrsim 0.995$) or shot budgets are tight, pure entanglement avoids unnecessary sampling variance.
+* **Hamiltonian-level vs. gate-level depth scaling:** On Trotterized gate-level `Circuit` models, cutting overhead compounds exponentially with simulation depth $2^m$. For Hamiltonian simulation workloads, prefer `HamiltonModel` (see [Distributed Hamiltonian Compilation](hamilton.md)) so $\Gamma^2$ remains independent of $m$.
 
 ### Theoretical & Structural References
 
 * **Drăgoi, Gragera Garcés, & Pira (2026)**, *Structural Conditions for Distributed Quantum Advantage*, [arXiv:2610.04393](https://arxiv.org/abs/2610.04393) — formalizes the structural criteria (C1–C3) connecting `LO` and `Joint-LOCC` cutting overhead, Bell-pair budgets, and seam Rényi-$1/2$ entropy $S_{1/2}$.
 * **Piveteau & Sutter (2024)**, *Circuit knitting with classical communication*, IEEE Transactions on Information Theory 70(4), 2734–2745; and **Schmitt, Piveteau, & Sutter (2025)**, *Cutting circuits with multiple two-qubit unitaries*, Quantum 9, 1634 ([arXiv:2312.11638](https://arxiv.org/abs/2312.11638)) — exact optimal `LO` and `Joint-LOCC` multi-gate cutting overheads used inside the Knapsack DP.
-* **Jing et al. (2024)**, *Circuit Knitting Faces Exponential Sampling Overhead Scaling Bounded by Entanglement Cost*, [arXiv:2404.03619](https://arxiv.org/abs/2404.03619) — entanglement-cost lower bound explaining the shot-budget saturation regime.
-* **Hu, Liu, & Wu (2025)**, *Entanglement-assisted circuit knitting: Distributed quantum computing using limited entanglement resources*, [arXiv:2510.26789](https://arxiv.org/abs/2510.26789); and **Gupta et al. (2025)**, *Gate Teleportation vs Circuit Cutting in Distributed Quantum Computing*, [arXiv:2510.08894](https://arxiv.org/abs/2510.08894) — limited-entanglement hybrid knitting and noisy-link break-even analyses.
+* **Jing et al. (2024)**, *Circuit Knitting Faces Exponential Sampling Overhead Scaling Bounded by Entanglement Cost*, [arXiv:2404.03619](https://arxiv.org/abs/2404.03619) — entanglement-cost lower bound explaining shot-budget saturation on high-entanglement cuts.
+* **Hu, Liu, & Wu (2025)**, *Entanglement-assisted circuit knitting: Distributed quantum computing using limited entanglement resources*, [arXiv:2510.26789](https://arxiv.org/abs/2510.26789); and **Gupta et al. (2025)**, *Gate Teleportation vs Circuit Cutting in Distributed Quantum Computing*, [arXiv:2510.08894](https://arxiv.org/abs/2510.08894) — hybrid limited-entanglement knitting and noisy-link break-even analyses.
 
 ---
 

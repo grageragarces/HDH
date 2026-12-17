@@ -47,10 +47,16 @@ _CLIFFORD_1EBIT_2Q_GATES: Set[str] = {
     "cy",
     "ch",
     "ecr",
-    "csx",
-    "csdg",
-    "cs",
     "e",  # MBQC entangling CZ edge
+}
+
+# Quarter-turn controlled 2-qubit gates (locally equivalent to rzz(pi/4)):
+# 1 ebit, |sin(pi/4)| = 1/sqrt(2) -> LO gamma = 1 + sqrt(2), Joint-LOCC alpha = ln(1 + 1/sqrt(2))
+_QUARTER_TURN_2Q_GATES: Set[str] = {
+    "cs",
+    "csdg",
+    "csx",
+    "csxdg",
 }
 
 # 2-ebit 2-qubit entangling gates: SWAP / iSWAP / DCX (Schmidt rank 4 -> alpha = 2*ln(2), gamma_LO = 9, gamma_LOCC = 7)
@@ -107,6 +113,7 @@ _SINGLE_QUBIT_GATES: Set[str] = {
     "u1",
     "u2",
     "u3",
+    "reset",
     "n",  # MBQC prepare
 }
 
@@ -193,6 +200,22 @@ class HybridCutResult:
         if self.total_ebits <= 0:
             return 0.0
         return 100.0 * float(self.ebits_saved) / float(self.total_ebits)
+
+    def summary(self) -> str:
+        """Return a concise human-readable summary of the hybrid allocation."""
+        depth_note = (
+            "m-independent (Hamiltonian level)"
+            if self.is_m_independent
+            else "gate/edge level"
+        )
+        return (
+            f"HybridCutResult(model={self.model_kind}, mode={self.cutting_mode}, "
+            f"selected_by={self.selected_by})\n"
+            f"  Bell pairs : {self.total_ebits} -> {self.remaining_ebits} "
+            f"(-{self.ebits_saved} ebits, -{self.ebit_reduction_pct:.1f}%)\n"
+            f"  Cut / Kept : {len(self.cut_edges)} cut, {len(self.entangled_edges)} entangled\n"
+            f"  Overhead   : Gamma^2 = {self.gamma_sq:.3f} [{depth_note}]"
+        )
 
 
 def _extract_hdh_and_hint(model_or_hdh: Any) -> Tuple[HDH, Optional[str]]:
@@ -347,6 +370,22 @@ def _edge_cutting_profile(
                 ),
                 None,
             )
+        if base_name in _QUARTER_TURN_2Q_GATES:
+            sin_val = math.sqrt(0.5)
+            return (
+                HybridCutEdgeInfo(
+                    edge=edge,
+                    gate_name=raw_name,
+                    spanned_partitions=spanned_parts,
+                    ebits=1,
+                    weighted_ebits=1.0 * dist_weight,
+                    log_gamma_sq_lo=2.0 * math.log(1.0 + 2.0 * sin_val),
+                    alpha_locc=math.log(1.0 + sin_val),
+                    is_wire_cut=False,
+                    is_m_independent=False,
+                ),
+                None,
+            )
         if base_name in _TWO_EBIT_2Q_GATES:
             return (
                 HybridCutEdgeInfo(
@@ -405,6 +444,18 @@ def is_hybrid_cut_compatible(model_or_hdh: Any) -> Tuple[bool, str]:
         ``(True, model_kind)`` when compatible (where ``model_kind`` is one of
         ``"hamilton"``, ``"circuit"``, ``"mbqc"``, or ``"custom"``), or
         ``(False, reason)`` explaining why hybrid cutting cannot be applied.
+
+    Examples:
+        >>> from hdh.models.circuit import Circuit
+        >>> from hdh.models.qw import QW
+        >>> c = Circuit()
+        >>> c.add_instruction("rzz", [0, 1], params=[0.1])
+        >>> is_hybrid_cut_compatible(c)
+        (True, 'circuit')
+        >>> w = QW()
+        >>> _ = w.add_coin("q0")
+        >>> is_hybrid_cut_compatible(w)[0]
+        False
     """
     hdh, hint = _extract_hdh_and_hint(model_or_hdh)
 
@@ -849,7 +900,28 @@ def hybrid_knapsack_cutter(
 
     from hdh.passes import cut as cut_mod
 
-    if base_cutter == "compute_cut":
+    if base_cutter == "hamilton":
+        from hdh.models.hamilton import HamiltonModel, partition_to_hdh_sets
+        from hdh.hamilton import compile_hamilton_dqc
+
+        if not isinstance(hdh_or_model, HamiltonModel):
+            raise ValueError(
+                "base_cutter='hamilton' requires a HamiltonModel instance."
+            )
+        caps_list = [int(cap)] * k if isinstance(cap, int) else [int(c) for c in cap]
+        if hdh_or_model.partition is not None and hdh_or_model.partition.n_qpus == k:
+            hdh = hdh_or_model.build_hdh()
+            partitions = partition_to_hdh_sets(hdh, hdh_or_model.partition)
+        else:
+            plan = compile_hamilton_dqc(
+                hdh_or_model.proc,
+                capacities=tuple(caps_list),
+                **cutter_kwargs,
+            )
+            hm_compiled = HamiltonModel.from_compiled_plan(plan)
+            hdh = hm_compiled.build_hdh()
+            partitions = partition_to_hdh_sets(hdh, plan.partition)
+    elif base_cutter == "compute_cut":
         partitions, _ = cut_mod.compute_cut(hdh, k, cap, dist=dist, **cutter_kwargs)
     elif base_cutter == "kahypar":
         partitions, _ = cut_mod.kahypar_cutter(hdh, k, cap, **cutter_kwargs)
@@ -862,7 +934,7 @@ def hybrid_knapsack_cutter(
     else:
         raise ValueError(
             f"Unknown base_cutter={base_cutter!r}; expected 'compute_cut', "
-            f"'metis_telegate', 'kahypar', or 'kahypar_nodebalanced'."
+            f"'hamilton', 'metis_telegate', 'kahypar', or 'kahypar_nodebalanced'."
         )
 
     return apply_hybrid_cut(

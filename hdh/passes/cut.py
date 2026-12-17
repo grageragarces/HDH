@@ -292,6 +292,11 @@ def kahypar_cutter_nodebalanced(
     config_path: Optional[str] = None,
     epsilon: float = 0.03,
     suppress_output: bool = True,
+    hybrid_cut: bool = False,
+    max_gamma_sq: float = 100.0,
+    cutting_mode: str = "joint_locc",
+    bell_fidelity: Optional[float] = None,
+    n_shots: Optional[int] = None,
 ):
     """Partition nodes with KaHyPar, balancing node counts and ignoring qubit
     capacity.
@@ -302,7 +307,8 @@ def kahypar_cutter_nodebalanced(
     the ``kahypar`` extra.
 
     Returns:
-        ``(partitions, cut_cost)``, as in `compute_cut`.
+        ``(partitions, cut_cost)`` when ``hybrid_cut=False``, or
+        ``(partitions, HybridCutResult)`` when ``hybrid_cut=True``.
     """
     try:
         import kahypar  # type: ignore
@@ -310,6 +316,11 @@ def kahypar_cutter_nodebalanced(
         raise ImportError(
             "`kahypar` is not installed. Install it (e.g. `pip install kahypar==1.3.6`)."
         ) from e
+
+    if hybrid_cut:
+        ok, reason = is_hybrid_cut_compatible(hdh)
+        if not ok:
+            raise ValueError(f"kahypar_cutter_nodebalanced(hybrid_cut=True): {reason}")
 
     if k <= 0:
         raise ValueError("k must be >= 1")
