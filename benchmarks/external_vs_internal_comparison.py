@@ -279,15 +279,16 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
         "autocomm_pymetis": "AutoComm (PyMetis)",
         "autocomm_sequential": "AutoComm (seq)",
         "pytket_dqc_annealing": "pytket-dqc",
+        "dagp_acyclic": "dagP (acyclic)",
     }
     # Deterministic per-backend label offsets (dx, dy, ha) to prevent collisions
     custom_offsets = {
         "pymetis": (0, 12, "center"),
         "kaminpar": (-6, 18, "right"),
-        "mtkahypar": (-4, 30, "center"),
-        "hdh_kahypar": (10, 38, "left"),
-        "hdh_compute_cut": (16, 22, "left"),
-        "disqco_fgp_roee": (18, 8, "left"),
+        "mtkahypar": (10, -24, "left"),
+        "hdh_kahypar": (8, 36, "left"),
+        "hdh_compute_cut": (14, 20, "left"),
+        "disqco_fgp_roee": (18, 4, "left"),
         "autocomm_pymetis": (8, -14, "left"),
         "autocomm_sequential": (8, -4, "left"),
         "pytket_dqc_annealing": (-8, -14, "right"),

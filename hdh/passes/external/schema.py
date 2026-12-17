@@ -327,6 +327,46 @@ def export_hgr(
     return "\n".join(lines) + "\n", wires
 
 
+def export_hdh_dag_dot(hdh: HDH) -> Tuple[str, List[NodeID]]:
+    """Export the causal node-level DAG of any ``HDH`` in Graphviz ``.dot`` format.
+
+    Nodes are ordered deterministically by ``(time_map[nid], nid)`` and every
+    directed edge strictly respects causal order (guaranteed acyclic), making
+    it directly consumable by acyclic DAG partitioners such as ``dagP`` (``rMLGP``).
+    Works across all HDH models (Circuit, MBQC, QW, QCA, Hamilton).
+    """
+    ordered_nodes = sorted(hdh.nodes, key=lambda nid: (hdh.time_map.get(nid, 0), nid))
+    idx_of = {nid: i for i, nid in enumerate(ordered_nodes)}
+
+    directed_edges: Set[Tuple[int, int]] = set()
+    for edge in hdh.hyperedges:
+        pins = sorted(edge, key=lambda nid: (hdh.time_map.get(nid, 0), nid))
+        if len(pins) < 2:
+            continue
+        times = [hdh.time_map.get(nid, 0) for nid in pins]
+        max_t = max(times)
+        min_t = min(times)
+        if min_t < max_t:
+            # Connect every earlier pin to every pin at max_t (strictly increasing time).
+            earlier = [nid for nid in pins if hdh.time_map.get(nid, 0) < max_t]
+            latest = [nid for nid in pins if hdh.time_map.get(nid, 0) == max_t]
+            for u in earlier:
+                for v in latest:
+                    directed_edges.add((idx_of[u], idx_of[v]))
+        else:
+            # Same-timestep pins: chain in deterministic index order to preserve acyclicity.
+            for a, b in zip(pins, pins[1:]):
+                directed_edges.add((idx_of[a], idx_of[b]))
+
+    lines = ["digraph G {"]
+    for i in range(len(ordered_nodes)):
+        lines.append(f"{i};")
+    for u, v in sorted(directed_edges):
+        lines.append(f"{u}->{v} ;")
+    lines.append("}")
+    return "\n".join(lines) + "\n", ordered_nodes
+
+
 def hdh_to_qiskit_circuit(
     hdh: HDH,
     *,

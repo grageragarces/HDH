@@ -31,6 +31,7 @@ from .schema import (
     HardwareSpec,
     audit_partition_capacity,
     ensure_circuit_hdh,
+    export_hdh_dag_dot,
     export_hgr,
     extract_qubit_interaction_graph,
     qubit_assignment_to_hdh_partitions,
@@ -259,7 +260,150 @@ def run_pytket_dqc_annealing(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
 
 
 # ---------------------------------------------------------------------------
-# 8. User-Supplied hMETIS Binary Adapter (non-commercial binary, never bundled)
+# 9. dagP (GT-TDAlab/dagP, LGPL-3.0) — Native HDH Acyclic DAG Partitioner
+# ---------------------------------------------------------------------------
+
+def _resolve_dagp_binary() -> Optional[Path]:
+    override = os.environ.get("HDH_DAGP_BIN")
+    if override:
+        p = Path(override)
+        return p if p.is_file() else None
+    default_bin = resolve_worker_script("dagp", "src_upstream/exe/rMLGP")
+    return default_bin if default_bin.is_file() else None
+
+
+def _check_dagp_bin() -> Tuple[bool, str]:
+    bin_path = _resolve_dagp_binary()
+    if bin_path is not None:
+        return True, f"dagP rMLGP ready ({bin_path})"
+    return (
+        False,
+        "dagP rMLGP binary not built. Run `bash benchmarks/external/dagp/setup.sh` "
+        "or set HDH_DAGP_BIN=/path/to/rMLGP.",
+    )
+
+
+def run_dagp_acyclic(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    bin_path = _resolve_dagp_binary()
+    if bin_path is None:
+        raise RuntimeError(
+            "dagP rMLGP binary not found. Run `bash benchmarks/external/dagp/setup.sh`."
+        )
+
+    caps = spec.normalised_caps()
+    dot_text, ordered_nodes = export_hdh_dag_dot(hdh)
+    n_nodes = len(ordered_nodes)
+    k = spec.k
+
+    caveats = [
+        "dagP (rMLGP) enforces acyclic quotient graphs over HDH causal DAG nodes "
+        "and balances DAG node counts rather than hard logical-qubit capacities."
+    ]
+    if spec.dist is not None:
+        caveats.append("dagP does not use network distance matrix `dist`.")
+
+    if n_nodes == 0 or k == 1:
+        partitions = [set(ordered_nodes)] + [set() for _ in range(k - 1)]
+        elapsed = 0.0
+    else:
+        # dagP uses --seed 0 to mean time-based seed; map 0 -> 1 for reproducibility.
+        dagp_seed = int(spec.seed) if int(spec.seed) > 0 else 1
+        with tempfile.TemporaryDirectory(prefix="hdh_dagp_") as td:
+            dot_path = Path(td) / "hdh.dot"
+            dot_path.write_text(dot_text, encoding="utf-8")
+            cmd = [
+                str(bin_path),
+                str(dot_path),
+                str(k),
+                "--seed",
+                str(dagp_seed),
+                "--ratio",
+                "1.05",
+                "--use_binary_input",
+                "0",
+                "--write_parts",
+                "1",
+                "--print",
+                "0",
+            ]
+            t0 = time.perf_counter()
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=spec.timeout_s,
+                check=False,
+            )
+            elapsed = time.perf_counter() - t0
+
+            part_files = sorted(Path(td).glob("hdh.dot.partsfile.part_*"))
+            if proc.returncode != 0 or not part_files:
+                raise RuntimeError(
+                    f"dagP rMLGP failed (rc={proc.returncode}).\n"
+                    f"STDOUT: {proc.stdout[-500:]}\nSTDERR: {proc.stderr[-500:]}"
+                )
+            raw_parts = [
+                int(line.strip())
+                for line in part_files[0].read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+
+        if len(raw_parts) != n_nodes:
+            raise RuntimeError(
+                f"dagP returned {len(raw_parts)} assignments for {n_nodes} HDH nodes."
+            )
+        # Normalise 1-indexed vs 0-indexed part labels if needed.
+        min_p = min(raw_parts)
+        offset = 1 if min_p == 1 and max(raw_parts) == k else 0
+        partitions = [set() for _ in range(k)]
+        for nid, p_val in zip(ordered_nodes, raw_parts):
+            blk = max(0, min(k - 1, p_val - offset))
+            partitions[blk].add(nid)
+
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+    if overflow > 0:
+        caveats.append(f"Violated per-QPU qubit caps {caps} by {overflow} total qubit slots (used={used}).")
+
+    # Capture short git SHA if built from upstream clone.
+    ver = "LGPL-3.0"
+    upstream_dir = bin_path.parents[1]
+    if (upstream_dir / ".git").exists():
+        try:
+            sha = subprocess.check_output(
+                ["git", "-C", str(upstream_dir), "rev-parse", "--short", "HEAD"],
+                text=True,
+            ).strip()
+            ver = f"git-{sha}"
+        except Exception:
+            pass
+
+    return ComparisonResult(
+        backend="dagp_acyclic",
+        display_name="dagP (acyclic DAG)",
+        version=ver,
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=True,
+        feasible=ok,
+        ebits=q_cost,
+        primitive_breakdown={"hdh_quantum_cut": q_cost, "hdh_classical_cut": c_cost},
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=False,
+        topology_aware=False,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=caveats,
+        metadata={"n_dag_nodes": n_nodes},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 10. User-Supplied hMETIS Binary Adapter (non-commercial binary, never bundled)
 # ---------------------------------------------------------------------------
 
 def _check_hmetis_bin() -> Tuple[bool, str]:
@@ -418,6 +562,18 @@ def register_isolated_adapters() -> None:
             description="Quantinuum pytket-dqc PartitioningAnnealing distributor (isolated pytket/Graphviz env).",
             runner=run_pytket_dqc_annealing,
             availability=lambda: _check_isolated_env("pytket_dqc"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="dagp_acyclic",
+            display_name="dagP (acyclic DAG)",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=True,
+            description="Multilevel acyclic DAG partitioner (GT-TDAlab/dagP, LGPL-3.0) over HDH causal DAG across all models.",
+            runner=run_dagp_acyclic,
+            availability=_check_dagp_bin,
         )
     )
     register_cutter(
