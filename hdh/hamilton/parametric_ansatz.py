@@ -12,8 +12,8 @@ Architecture:
      partition and Cat-burst skeleton are reused with zero recompilation!
   2. **Dynamic Angle-Aware Hybrid Re-Allocation (`reallocate_for_parameters`):**
      At any parameter vector theta, evaluates exact per-operator LO and Joint-LOCC
-     cutting costs (matching Piveteau-Sutter / Schmitt-Piveteau-Sutter and Dragois-
-     Gragera-Pira Eq. (4)-(5)) and solves the exact O(R * E_tot) 0-1 Knapsack DP in
+     cutting costs (matching Piveteau-Sutter / Schmitt-Piveteau-Sutter and Dragoi-
+     Gragera Garces-Pira Eq. (4)-(5)) and solves the exact O(R * E_tot) 0-1 Knapsack DP in
      microseconds: large-angle cross-QPU excitations stay on TELEGATE Bell pairs while
      small-angle excitations drop into zero-ebit classical knitting inside Gamma^2 <= budget!
   3. **Cut-Aware Distributed ADAPT-VQE (`run_distributed_adapt_vqe`):**

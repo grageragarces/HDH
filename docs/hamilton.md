@@ -243,6 +243,34 @@ Most are described in the [API reference](api.md), and their results in [technic
 
 ---
 
+## Papers behind this package
+
+`hdh.hamilton` is named after Hamilton, the programming language for Hamiltonians introduced in this paper:
+
+- J. Carette, C. Heunen, R. Kaarsgaard, N. J. Ross and A. Sabry, [A Complete Calculus for Hamiltonian Quantum Programming](https://arxiv.org/abs/2611.08675) (2026). It shows how to tell whether two programs describe the same Hamiltonian, without building large matrices. The compiler uses this to check that its changes keep your Hamiltonian the same.
+
+It also uses methods from these papers:
+
+**Cutting links**
+
+- C. Piveteau and D. Sutter, [Circuit Knitting With Classical Communication](https://doi.org/10.1109/tit.2023.3310797) (2024), and L. Schmitt, C. Piveteau and D. Sutter, [Cutting circuits with multiple two-qubit unitaries](https://doi.org/10.22331/q-2025-02-18-1634) (2025): how many extra runs cutting takes.
+- S. Drăgoi, M. Gragera Garcés and L. Pira, [Structural Conditions for Distributed Quantum Advantage](https://arxiv.org/abs/2610.04393) (2026): when cutting is worth it. The compiler uses its cost formulas, and its measure of entanglement between QPUs, for circuits with adjustable angles such as VQE and QAOA.
+
+**Using fewer Bell pairs**
+
+- T. Feng, J. Sun, Y. Xiao and Q. Zhao, [Distributed Trotterization with optimal time-scaling entanglement cost](https://arxiv.org/abs/2608.25896) (2026): applying small rotations between QPUs by repeating until one succeeds.
+- J. Carette et al., [Free quantum computing](https://doi.org/10.1073/pnas.2510881123) (2026): the small set of basic operations that those repeated rotations are built from.
+- A. Micciche et al., [Quantum Hamlets: Distributed Compilation of Large Algorithmic Graph States](https://arxiv.org/abs/2603.06387) (2026): counting the links between QPUs in a measurement pattern.
+
+**Accuracy and molecules**
+
+- A. M. Childs et al., [Theory of Trotter Error with Commutator Scaling](https://doi.org/10.1103/PhysRevX.11.011020) (2021): how far a number of steps is from the exact result.
+- V. von Burg et al., [Quantum computing enhanced computational catalysis](https://doi.org/10.1103/PhysRevResearch.3.033055) (2021), and J. Lee et al., [Even More Efficient Quantum Computations of Chemistry Through Tensor Hypercontraction](https://doi.org/10.1103/PRXQuantum.2.030305) (2021): describing a molecule with fewer terms.
+
+If you use `hdh.hamilton` in your research, please cite [HDH](literature.md) and the papers whose methods you rely on.
+
+---
+
 ## Technical details and benchmarks
 
 This part is for readers who already know Hamiltonian simulation and circuit cutting. It covers the methods behind `hdh.hamilton` and its benchmark results.
@@ -253,7 +281,7 @@ This part is for readers who already know Hamiltonian simulation and circuit cut
 
 Lifting compilation above Trotterization via `hdh.models.hamilton.HamiltonModel` and `hdh.hamilton` unlocks:
 
-- **Symbolic certification (Theorem 32):** Every rewrite, block compression, and schedule reordering is verified equivalent to the input Hamiltonian in $O(L)$ stabilizer-tableau time (up to 64 qubits / 8 QPUs in ~322 ms) without ever constructing $2^N \times 2^N$ matrices.
+- **Symbolic certification (Theorem 32 of the [Hamilton paper](https://arxiv.org/abs/2611.08675)):** Every rewrite, block compression, and schedule reordering is verified equivalent to the input Hamiltonian in $O(L)$ stabilizer-tableau time (up to 64 qubits / 8 QPUs in ~322 ms) without ever constructing $2^N \times 2^N$ matrices.
 - **Accuracy-to-ebit optimization ($E_{\mathrm{tot}}(\varepsilon)$):** Matrix-free 1st- and 2nd-order Coherent $X$-Mask Fréchet BCH scheduling ($r = 0.991\text{–}0.999$) paired with automatic symbolic multi-rate local sub-stepping ($\Delta^*$) reduces Trotter error at **zero extra Bell pairs**.
 - **Exact hybrid quantum + classical allocation:** An exact $O(R \cdot E_{\mathrm{tot}})$ 0-1 Knapsack solver mixes Cat-entangler TeleGates (`EdgeRole.TELEGATE`) on strong cross-cut blocks with $m$-independent $q$-party local-operations (LO) Pauli cutting (`Realisation.PREDICTED`) on weak blocks — natively understood by `hdh.passes.cut.cost`.
 - **Multi-backend verified lowering:** Emits executable **Qiskit / OpenQASM 3** distributed circuits (verified to $< 6\times 10^{-14}$ L2 error), native **`hdh.models.mbqc.MBQC`** measurement patterns (1 cross-QPU `CZ` edge per Bell pair in the plan; `verify_emitted_mbqc_trotter_step` runs a pattern and compares it with the exact Trotter step), and certified **$\Pi_k^{\mathrm{meas}}$ Adaptive RUS** schedules.
