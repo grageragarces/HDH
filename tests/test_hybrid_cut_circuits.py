@@ -309,6 +309,38 @@ def test_exact_wire_cut_reconstruction_lo_and_locc(wire_cut_mode, expected_gamma
     )
 
 
+@pytest.mark.parametrize("moves_at", [1, 2, 4, 5], ids=[
+    "before the gate", "in stage 1", "in stage 3", "after the gate"])
+def test_wire_cut_next_to_a_gate_uses_no_bell_pairs(moves_at):
+    """Qubit 0 changes device once, next to a gate that itself isn't cut."""
+    qc = QuantumCircuit(2)
+    qc.ry(0.8, 0)
+    qc.cx(0, 1)
+    qc.rx(0.5, 0)
+    hdh = from_qiskit(qc)
+    # Qubit 1 is with qubit 0 during the gate.
+    gate_device = 1 if moves_at <= 2 else 0
+    partitions = [set(), set()]
+    for node in hdh.nodes:
+        on_q0 = hdh.wire_of[node] == "q0"
+        partitions[int(hdh.time_map[node] >= moves_at) if on_q0 else gate_device].add(node)
+    (cut,) = [e for e in hdh.hyperedges if all(e & part for part in partitions)]
+
+    hyb = apply_hybrid_cut(hdh, partitions, max_gamma_sq=25.0, cutting_mode="lo")
+    assert hyb.remaining_ebits == 0
+    emitted = to_hybrid_distributed_qiskit(hyb, basis="ZZ", exact=True)
+    assert emitted.bell_pairs == 0
+    assert all(cut not in circuit.edge_roles for circuit in emitted.distributed_circuits)
+    assert _exact_qpd_expectation_density_matrix(emitted, "ZZ") == pytest.approx(
+        _monolithic_expectation(qc, "ZZ"), abs=1e-12)
+
+    # Without a budget for cuts, the same link is one teleportation.
+    entangled = to_hybrid_distributed_qiskit(
+        apply_hybrid_cut(hdh, partitions, max_gamma_sq=1.0), basis="ZZ", exact=True)
+    assert entangled.bell_pairs == 1
+    assert entangled.distributed_circuits[0].edge_roles[cut] == "teledata"
+
+
 # ---------------------------------------------------------------------------
 # 3. Real Qiskit Aer Monte Carlo Sampling & Noisy-Link Advantage
 # ---------------------------------------------------------------------------
