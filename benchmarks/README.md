@@ -21,7 +21,15 @@ combining teledata and telegate cuts.
   greedy partitioner (`hdh.passes.cut.compute_cut`) against a time-capped
   exhaustive enumeration of capacity-respecting assignments, on real MQT
   Bench circuits, in the tight-capacity regime (3 devices, network overhead
-  1) used in Section 4.2 of the companion manuscript. Both sides are scored
+  1) used in Section 4.2 of the companion manuscript.
+- `external_vs_internal_comparison.py` — end-to-end **Comparison Stage**
+  running all available internal HDH cutters, native hypergraph/graph/ILP
+  backends, external DQC compilers (DISQCO, AutoComm, pytket-dqc, memQ DQC,
+  Qevedo HQA/FGP-rOEE), and external circuit cutters (Qiskit Addon Cutting,
+  FiQCI QCut, Qdislib, PennyLane qcut) on a long MQT Bench circuit (default:
+  `cdkm_ripple_carry_adder`, $n=16$, depth 170, heterogeneous `caps=[5,4,4,3]`),
+  emitting CSV/JSON reports and an editable vector `.svg`/`.pdf` versus figure.
+  See `docs/external_cutters.md` and `benchmarks/external/*/setup.sh`. Both sides are scored
   with the library's own cost model (`cost` + `weighted_cost`: 10 per cut
   quantum hyperedge, 1 per cut classical hyperedge), and the enumeration
   cross-checks its incremental bookkeeping against that scorer on every
