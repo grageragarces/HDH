@@ -373,7 +373,7 @@ Computing exact quasiprobability overhead requires knowing the unitary gate or H
 | HDH Model | Compatible? | Overhead Scaling | Supported Operations & Notes |
 |---|---|---|---|
 | **`HamiltonModel`** | Yes (`"hamilton"`) | **$m$-independent $\Gamma^2$** | Cuts symbolic Pauli / Cat-burst blocks *above Trotterization*, so $\Gamma^2$ stays bounded uniformly for all Trotter depths $m \ge 0$. Supports `base_cutter="hamilton"`. |
-| **`Circuit`** *(and `from_qiskit`)* | Yes (`"circuit"`) | Gate & wire level | Supports 2-qubit Cliffords (`cx`, `cz`, `cy`, `ch`, `ecr`), quarter-turn controlled gates (`cs`, `csdg`, `csx`, `csxdg`), 2-ebit gates (`swap`, `iswap`, `dcx`), parameterized rotations (`rzz`, `rxx`, `ryy`, `rzx`, `crz`, `crx`, `cry`, `cp` via `hdh.gate_params`), single-qubit/reset ops, and wire splits. Rejects $>2$-qubit or opaque gates without explicit cutting metadata, and two-qubit gates that depend on a measurement. |
+| **`Circuit`** *(and `from_qiskit`)* | Yes (`"circuit"`) | Gate & wire level | Supports 2-qubit Cliffords (`cx`, `cz`, `cy`, `ch`, `ecr`), quarter-turn controlled gates (`cs`, `csdg`, `csx`, `csxdg`), 2-ebit gates (`swap`, `iswap`, `dcx`), parameterized rotations (`rzz`, `rxx`, `ryy`, `rzx`, `crz`, `crx`, `cry`, `cp` via `hdh.gate_params`), 3-qubit multi-QPU gates (`ccz`, `ccx`/Toffoli, `cswap`/Fredkin), single-qubit/reset ops, and wire splits. Rejects $>3$-qubit or opaque gates without explicit cutting metadata, and multi-qubit gates that depend on a measurement. |
 | **`MBQC`** *(and `from_graphix`)* | Yes (`"mbqc"`) | `E`-edge & wire level | Cuts cross-QPU `E` (`CZ`) entangling edges ($\gamma_{\mathrm{LO}}=3$, $\gamma_{\mathrm{Joint\text{-}LOCC}} = 2^{k+1}-1$ per QPU pair), including measurement-dependent patterns and `from_graphix` HDHs (preserving `graphix` edge metadata). |
 | **`QW`** | No (`ValueError`) | — | Coin (`K`) and shift (`R`) hyperedges do not carry explicit unitary coupling parameters. |
 | **`QCA`** | No (`ValueError`) | — | Multi-neighbor `update` hyperedges do not carry explicit unitary decompositions. |
@@ -494,7 +494,13 @@ print(runs.bell_pairs, round(runs.gamma_sq, 2), len(runs.circuits))
 #   value, std_err = runs.expectation_value(counts, "ZZZZ")
 ```
 
-For Graphix MBQC patterns (`from_graphix(pattern)`), `to_hybrid_distributed_graphix(res, shots=1000)` similarly emits runnable `DistributedPattern` objects where cut `E` (`CZ`) edges use zero Bell pairs via pure local `N/E/M/Z` gadgets. Pass `exact=True` to either converter to enumerate all deterministic QPD branches with exact signed weights.
+For Graphix MBQC patterns (`from_graphix(pattern)`), `to_hybrid_distributed_graphix(res, shots=1000)` similarly emits runnable `DistributedPattern` objects where cut `E` (`CZ`) edges and cut teledata moves use zero Bell pairs via pure local `N/E/M/Z` gadgets. Pass `exact=True` to either converter to enumerate all deterministic QPD branches with exact signed weights.
+
+Both converters enable **joint multi-gate LOCC cutting** (`joint_cutting=True`, default) and **multi-QPU cutting**:
+
+* **Joint multi-gate LOCC batching:** Commuting/parallel cut 2-qubit gates across the same QPU pair are automatically grouped into exact Schmitt–Piveteau–Sutter Joint-LOCC batches achieving $\gamma = 2\prod_k (1 + |\sin 2\theta_k|) - 1$ (e.g., $\gamma = 7$ vs. $9$ for two parallel `CX`/`CZ` gates, $\gamma = 15$ vs. $27$ for three). In sampled mode (`exact=False`), large batches ($r > 4$) use $O(r)$-per-shot analytic rejection sampling without enumerating $4^r$ branches. Pass `joint_cutting=False` to force independent per-gate cutting.
+* **Exact $\mathbb{F}_2$-rank seam compression:** Pure commuting `CZ`/`CX`/`CY` batches in Qiskit and cut `E` (`CZ`) seams in Graphix MBQC are factored over $\mathbb{F}_2$ ($M = U_A V_B^T$ of minimal rank $r \le \min(|A|, |B|)$), compressing fans and complete bipartite cuts ($K_{m,n}$) to $\gamma = 2^{r+1} - 1$ (e.g., $\gamma = 3$ instead of $81$ on $K_{2,2}$).
+* **Multi-QPU 3-qubit gates (`ccz`, `ccx`/Toffoli, `cswap`/Fredkin):** Supported both in `hybrid_knapsack_cutter`/`apply_hybrid_cut` and in `to_hybrid_distributed_qiskit`, with exact 2-QPU QPDs ($\gamma = 3$ for bipartite `ccz`/`ccx` and co-located-target `cswap`; $\gamma = 9$ for split-target `cswap`) and exact nested 3-QPU QPDs ($\gamma = 5.5 + \sqrt{2} \approx 6.91$ for 3-QPU `ccz`/`ccx`, compared to $3^6 = 729$ when decomposing into six CNOTs).
 
 ---
 

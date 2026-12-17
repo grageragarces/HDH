@@ -108,13 +108,20 @@ def test_compatibility_across_all_five_models():
     with pytest.raises(ValueError, match="QCA"):
         compute_cut(qca.build_hdh(), k=2, cap=1, hybrid_cut=True)
 
-    # Incompatible: Circuit with unsupported 3-qubit Toffoli gate or missing rotation param
-    c_ccx = Circuit()
-    c_ccx.add_instruction("ccx", [0, 1, 2])
-    ok_ccx, reason_ccx = is_hybrid_cut_compatible(c_ccx)
-    assert not ok_ccx and "ccx" in reason_ccx
+    # Compatible: 3-qubit CCX / CCZ / CSWAP gates (2-QPU and 3-QPU QPDs)
+    for g3 in ("ccx", "ccz", "cswap"):
+        c3 = Circuit()
+        c3.add_instruction(g3, [0, 1, 2])
+        ok3, kind3 = is_hybrid_cut_compatible(c3)
+        assert ok3 and kind3 == "circuit"
+
+    # Incompatible: Circuit with unsupported 4-qubit gate or missing rotation param
+    c_mcx = Circuit()
+    c_mcx.add_instruction("mcx", [0, 1, 2, 3])
+    ok_mcx, reason_mcx = is_hybrid_cut_compatible(c_mcx)
+    assert not ok_mcx and "mcx" in reason_mcx
     with pytest.raises(ValueError):
-        hybrid_knapsack_cutter(c_ccx, k=2, cap=2)
+        hybrid_knapsack_cutter(c_mcx, k=2, cap=2)
 
     # Incompatible: a cut gate would run whatever its condition says (#115)
     c_cond = Circuit()
