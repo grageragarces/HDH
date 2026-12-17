@@ -62,6 +62,10 @@
     <li class="toctree-l2"><a class="reference internal" href="#circuits">Circuits</a>
     </li>
     <li class="toctree-l2"><a class="reference internal" href="#mbqc-patterns">MBQC patterns</a>
+        <ul>
+    <li class="toctree-l3"><a class="reference internal" href="#graphix-patterns">Graphix patterns</a>
+    </li>
+        </ul>
     </li>
     <li class="toctree-l2"><a class="reference internal" href="#quantum-walks">Quantum walks</a>
         <ul>
@@ -200,6 +204,7 @@ MBQC patterns consist of 4 types of operations [<a href="https://arxiv.org/abs/0
 <p>C: Corrections</p>
 </li>
 </ul>
+<p>You can write, optimise and simulate these patterns with <a href="https://graphix.readthedocs.io">Graphix</a>, and map them directly to HDHs (<a href="#graphix-patterns">see how below</a>).</p>
 <p>Intuitively, MBQC patterns can be thought of as large cluster states built from entangled nodes.
 The computation proceeds by measuring these nodes in sequence, where later measurement bases are adapted according to the outcomes of earlier ones.
 Measurement based patterns may look like this (taken from <a href="https://arxiv.org/pdf/0807.4154">6</a>):
@@ -237,8 +242,111 @@ fig = plot_hdh(hdh) # Visualize HDH
 This is because a node in an MBQC pattern doesn't necessarily directly correspond to a qubit. 
 For simplicity we have made it so in the example above, but feel free to name them something else.
 Note that if you do the visualize function may play some tricks on you depending on the version of the library you are working with.</p>
+<p>The angle of a measurement often depends on earlier outcomes. List those outcomes after the measured qubit, and the HDH will show that they have to be sent there:</p>
+<pre><code class="language-python">mbqc.add_operation(&quot;M&quot;, [&quot;q1&quot;, &quot;c0&quot;], &quot;c1&quot;)  # measure q1, at an angle that depends on c0
+</code></pre>
 <p>This is the corresponding motif to operation mapping table for the MBQC model:
-<img alt="mbqc" src="../img/mbqtable.png" width="500" /></p>
+<img alt="mbqc" src="../img/mbqtable.png" width="300" /></p>
+<h4 id="graphix-patterns">Graphix patterns</h4>
+<p><code>from_graphix</code> turns a <a href="https://graphix.readthedocs.io">Graphix</a> pattern into an HDH, and <code>to_graphix</code> turns it back.
+The examples below were run with Graphix 0.4.1, which needs Python 3.11 or later. To use the same version:</p>
+<pre><code class="language-bash">pip install 'hdh[graphix]' 'graphix==0.4.1'
+</code></pre>
+<p>Here is a small pattern, a rotation of one qubit, drawn first by Graphix and then as an HDH:</p>
+<pre><code class="language-python">from graphix import Circuit
+from graphix.pattern import DrawPatternAnnotations
+from hdh.converters import from_graphix
+from hdh.visualize import plot_hdh
+
+circuit = Circuit(1)
+circuit.rx(0, 0.25)  # Graphix angles are in units of π
+pattern = circuit.transpile().pattern
+
+pattern.draw(annotations=DrawPatternAnnotations.XZCorrections, filename=&quot;graphix_pattern.svg&quot;)
+
+hdh = from_graphix(pattern) # Generate HDH
+plot_hdh(hdh, save_path=&quot;graphix_hdh.svg&quot;) # Visualize HDH
+</code></pre>
+<table>
+<thead>
+<tr>
+<th style="text-align: center;">Drawn by Graphix</th>
+<th style="text-align: center;">The same pattern as an HDH</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;"><a href="../img/graphix_pattern.svg"><img alt="The pattern drawn by Graphix" src="../img/graphix_pattern.svg" width="270" /></a></td>
+<td style="text-align: center;"><a href="../img/graphix_hdh.svg"><img alt="The same pattern as an HDH" src="../img/graphix_hdh.svg" width="430" /></a></td>
+</tr>
+</tbody>
+</table>
+<p>Time runs from left to right in both (click a figure to see it at full size). Each part of the Graphix drawing has a counterpart in the HDH:</p>
+<table>
+<thead>
+<tr>
+<th>In the Graphix drawing</th>
+<th>In the HDH</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Nodes 0, 1 and 2</td>
+<td>Qubits <code>q0</code>, <code>q1</code> and <code>q2</code>, in black on rows 0, 1 and 2</td>
+</tr>
+<tr>
+<td>Dashed lines (entanglement)</td>
+<td>Black lines between two rows</td>
+</tr>
+<tr>
+<td>Measurements of nodes 0 and 1</td>
+<td>Outcomes <code>c0</code> and <code>c1</code>, in orange</td>
+</tr>
+<tr>
+<td>Red arrow from 0 to 1</td>
+<td><code>c0</code> to <code>c1</code>: the second measurement depends on the first</td>
+</tr>
+<tr>
+<td>Red arrow from 1 to 2</td>
+<td><code>c1</code> to <code>x2</code>: an X correction on node 2</td>
+</tr>
+<tr>
+<td>Green arrow from 0 to 2</td>
+<td><code>c0</code> to <code>z2</code>: a Z correction on node 2</td>
+</tr>
+</tbody>
+</table>
+<p>Once a pattern is an HDH, you can partition it across devices like any other:</p>
+<pre><code class="language-python">from graphix import Circuit
+from hdh.converters import from_graphix, to_graphix
+from hdh.passes.cut import compute_cut, cost
+
+circuit = Circuit(3)
+circuit.h(0)
+circuit.cnot(0, 1)
+circuit.cnot(1, 2)
+pattern = circuit.transpile().pattern
+
+hdh = from_graphix(pattern)
+partitions, _ = compute_cut(hdh, k=2, cap=6)
+cz_gates, outcomes = cost(hdh, partitions)
+print(&quot;CZ gates between devices:&quot;, cz_gates) # 2
+print(&quot;Steps that need an outcome from another device:&quot;, outcomes) # 1
+
+same_pattern = to_graphix(hdh) # Back to Graphix
+</code></pre>
+<p><code>to_graphix</code> also accepts the patterns HDH makes for <a href="../hamilton/">Hamiltonians</a>, so you can simulate or optimise them with Graphix:</p>
+<pre><code class="language-python">from graphix.states import BasicStates
+from hdh.converters import to_graphix
+from hdh.hamilton import HamiltonProc, compile_hamilton_dqc, emit_mbqc_trotter_step
+
+proc = HamiltonProc.from_pauli_list([(&quot;XX&quot;, 0.1), (&quot;YY&quot;, 0.1), (&quot;ZI&quot;, 0.2)])
+plan = compile_hamilton_dqc(proc, capacities=(1, 1))
+
+pattern = to_graphix(emit_mbqc_trotter_step(plan))
+state = pattern.simulate(input_state=BasicStates.ZERO)  # Graphix starts in |+&gt; otherwise
+</code></pre>
+<p>An HDH you build by hand with the <code>MBQC</code> class can't be converted to Graphix, because it doesn't record measurement angles.</p>
 <h3 id="quantum-walks">Quantum walks</h3>
 <p>Quantum walks are another universal model of quantum computation [<a href="https://arxiv.org/abs/0806.1972">9</a>].
 Like quantum circuits, quantum walks can be expressed using different sets of unitary operations and are universal for quantum computation. 
@@ -337,7 +445,7 @@ fig = plot_hdh(hdh) # Visualize HDH
 <p>This code generates HDH:
 <img alt="qca" src="../img/qca.svg" width="600" /></p>
 <p>This is the corresponding motif to operation mapping table for the QCA model:
-<img alt="qca" src="../img/qcatable.png" width="250" /></p>
+<img alt="qca" src="../img/qcatable.png" width="450" /></p>
 <h1 id="built-in-converters">Built in Converters</h1>
 <p>The library currently has converters from </p>
 <ul>
@@ -345,7 +453,8 @@ fig = plot_hdh(hdh) # Visualize HDH
 <li><a href="https://openqasm.com">OpenQASM</a>, </li>
 <li><a href="https://quantumai.google/cirq">Cirq</a>, </li>
 <li><a href="https://docs.aws.amazon.com/braket/">Amazon Braket SDK</a>, </li>
-<li>and <a href="https://pennylane.ai">PennyLane</a>.</li>
+<li><a href="https://pennylane.ai">PennyLane</a>,</li>
+<li>and <a href="https://graphix.readthedocs.io">Graphix</a>, for MBQC patterns (<a href="#graphix-patterns">see the examples above</a>).</li>
 </ul>
 <p>These converters take in computations written in these languages/SDKs and transform them into relevant HDHs.
 They can be used as follows:</p>
