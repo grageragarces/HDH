@@ -17,9 +17,11 @@
   `hdh.converters.to_hybrid_distributed_graphix` turn hybrid-cut circuit and Graphix
   MBQC HDHs into runnable distributed circuits and measurement patterns (#112). Kept
   links use shared Bell pairs while cut links use zero Bell pairs via exact local
-  quasiprobability decompositions (18 two-qubit gates and LO/LOCC wire cuts in Qiskit;
-  local `CZ` and LOCC wire cuts in Graphix), supporting both exact enumeration and Monte
-  Carlo sampling with `expectation_value` estimators.
+  quasiprobability decompositions (18 two-qubit gates, 2-/3-QPU `ccz`/`ccx`/`cswap`,
+  and LO/LOCC wire cuts in Qiskit; local `CZ` and LOCC wire cuts in Graphix), with
+  automatic joint multi-gate LOCC batching (`joint_cutting=True`), F2-rank seam
+  compression, `O(r)` analytic Monte Carlo sampling, exact enumeration, and
+  `expectation_value` estimators.
 
 ### Fixed
 

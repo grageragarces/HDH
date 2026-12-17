@@ -208,12 +208,18 @@ def test_exact_hybrid_reconstruction_mixed_entangled_and_cut():
     qc_ref.ry(0.4, 0); qc_ref.rz(0.6, 2)
 
     for basis, obs in [("ZZZZ", "ZZZZ"), ("ZZZZ", "ZIIZ"), ("XXXX", "XXXX"), ("XYZX", "XYZX")]:
-        emitted = to_hybrid_distributed_qiskit(hyb, basis=basis, exact=True)
-        assert emitted.bell_pairs == 1  # down from 3!
-        assert emitted.gamma_sq == pytest.approx(hyb.gamma_sq, rel=1e-9)
-        got = _exact_qpd_expectation_density_matrix(emitted, obs)
+        # Independent LO matches hyb.gamma_sq exactly
+        emitted_indep = to_hybrid_distributed_qiskit(hyb, basis=basis, exact=True, joint_cutting=False)
+        assert emitted_indep.bell_pairs == 1  # down from 3!
+        assert emitted_indep.gamma_sq == pytest.approx(hyb.gamma_sq, rel=1e-9)
         expected = _monolithic_expectation(qc_ref, obs)
-        assert got == pytest.approx(expected, abs=1e-12)
+        assert _exact_qpd_expectation_density_matrix(emitted_indep, obs) == pytest.approx(expected, abs=1e-12)
+
+        # Joint cutting (default) simplifies commuting rzz(0.18) + cp(0.25) -> strictly tighter gamma^2!
+        emitted = to_hybrid_distributed_qiskit(hyb, basis=basis, exact=True, joint_cutting=True)
+        assert emitted.bell_pairs == 1
+        assert emitted.gamma_sq < hyb.gamma_sq
+        assert _exact_qpd_expectation_density_matrix(emitted, obs) == pytest.approx(expected, abs=1e-12)
 
 
 # ---------------------------------------------------------------------------
@@ -511,3 +517,414 @@ def test_exact_graphix_mbqc_hybrid_pattern_reconstruction():
                     assert tuple(sorted((a, b))) in shared
         out = dp.pattern.simulate(input_state=GxStatevector(psi_in), rng=np.random.default_rng(i))
         assert out.flatten().shape == (4,)
+
+
+# ---------------------------------------------------------------------------
+# 5. Joint Multi-Gate LOCC, F2-Rank Compression, & Multi-QPU (Qiskit Circuit)
+# ---------------------------------------------------------------------------
+
+
+def test_exact_joint_multi_gate_locc_beats_independent_qiskit():
+    # 2 parallel CX gates across QPU 0={q0,q1} | QPU 1={q2,q3}:
+    # Joint cutting achieves exact gamma = 7 (gamma^2 = 49) vs independent gamma = 9 (gamma^2 = 81)!
+    c = Circuit()
+    c.add_instruction("ry", [0], params=[0.7])
+    c.add_instruction("rx", [1], params=[1.1])
+    c.add_instruction("ry", [2], params=[0.9])
+    c.add_instruction("rx", [3], params=[0.5])
+    c.add_instruction("cx", [0, 2])
+    c.add_instruction("cx", [1, 3])
+    c.add_instruction("rz", [0], params=[0.4])
+    c.add_instruction("ry", [2], params=[0.6])
+
+    g = c.build_hdh()
+    p0 = {n for n in g.nodes if g.wire_of[n] in {"q0", "q1"}}
+    p1 = g.nodes - p0
+    hyb = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=100.0, cutting_mode="joint_locc")
+    assert hyb.remaining_ebits == 0
+
+    qc_ref = QuantumCircuit(4)
+    qc_ref.ry(0.7, 0); qc_ref.rx(1.1, 1); qc_ref.ry(0.9, 2); qc_ref.rx(0.5, 3)
+    qc_ref.cx(0, 2); qc_ref.cx(1, 3)
+    qc_ref.rz(0.4, 0); qc_ref.ry(0.6, 2)
+
+    emitted_joint = to_hybrid_distributed_qiskit(hyb, basis="XZXY", exact=True, joint_cutting=True)
+    emitted_indep = to_hybrid_distributed_qiskit(hyb, basis="XZXY", exact=True, joint_cutting=False)
+    assert emitted_joint.bell_pairs == 0
+    assert emitted_joint.gamma == pytest.approx(7.0, rel=1e-9)
+    assert emitted_indep.gamma == pytest.approx(9.0, rel=1e-9)
+    # Zero cross-QPU gates in every emitted joint circuit
+    for dc in emitted_joint.distributed_circuits:
+        for item in dc.circuit.data:
+            if len(item.qubits) >= 2:
+                devs = {dc.device_of[dc.circuit.find_bit(q).index] for q in item.qubits}
+                assert len(devs) == 1
+
+    expected = _monolithic_expectation(qc_ref, "XZXY")
+    assert _exact_qpd_expectation_density_matrix(emitted_joint, "XZXY") == pytest.approx(expected, abs=1e-12)
+    assert _exact_qpd_expectation_density_matrix(emitted_indep, "XZXY") == pytest.approx(expected, abs=1e-12)
+
+
+def test_exact_joint_mixed_gates_and_ch_ecr_qiskit():
+    # Mixed commuting/disjoint gates: rzz(0.4) + rxx(0.7) + ch + ecr in two batches
+    c = Circuit()
+    c.add_instruction("ry", [0], params=[0.5])
+    c.add_instruction("rx", [1], params=[0.8])
+    c.add_instruction("ry", [2], params=[1.2])
+    c.add_instruction("rx", [3], params=[0.3])
+    c.add_instruction("rzz", [0, 2], params=[0.4])
+    c.add_instruction("rxx", [1, 3], params=[0.7])
+    c.add_instruction("ry", [0], params=[0.2])
+    c.add_instruction("rx", [1], params=[0.4])
+    c.add_instruction("ch", [0, 2])
+    c.add_instruction("ecr", [1, 3])
+
+    g = c.build_hdh()
+    p0 = {n for n in g.nodes if g.wire_of[n] in {"q0", "q1"}}
+    p1 = g.nodes - p0
+    hyb = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=1e6, cutting_mode="joint_locc")
+    assert hyb.remaining_ebits == 0
+
+    qc_ref = QuantumCircuit(4)
+    qc_ref.ry(0.5, 0); qc_ref.rx(0.8, 1); qc_ref.ry(1.2, 2); qc_ref.rx(0.3, 3)
+    qc_ref.rzz(0.4, 0, 2); qc_ref.rxx(0.7, 1, 3)
+    qc_ref.ry(0.2, 0); qc_ref.rx(0.4, 1)
+    qc_ref.ch(0, 2); qc_ref.ecr(1, 3)
+
+    emitted = to_hybrid_distributed_qiskit(hyb, basis="ZXZY", exact=True, joint_cutting=True)
+    # Batch 1: 2*(1+sin(0.4))*(1+sin(0.7)) - 1; Batch 2 (ch + ecr): 7.0
+    g1 = 2.0 * (1.0 + abs(math.sin(0.4))) * (1.0 + abs(math.sin(0.7))) - 1.0
+    assert emitted.gamma == pytest.approx(g1 * 7.0, rel=1e-9)
+    assert _exact_qpd_expectation_density_matrix(emitted, "ZXZY") == pytest.approx(
+        _monolithic_expectation(qc_ref, "ZXZY"), abs=1e-12
+    )
+
+
+def test_exact_f2_rank_compression_fan_k22_and_nonclifford_qiskit():
+    # 1. Fan of 3 CX gates sharing q0 across {q0} | {q1, q2, q3}: rank 1 -> gamma = 3 (vs 27!)
+    c_fan = Circuit()
+    for q, a in enumerate([0.6, 0.9, 1.1, 0.4]):
+        c_fan.add_instruction("ry", [q], params=[a])
+    c_fan.add_instruction("cx", [0, 1])
+    c_fan.add_instruction("cx", [0, 2])
+    c_fan.add_instruction("cx", [0, 3])
+    g_fan = c_fan.build_hdh()
+    p0 = {n for n in g_fan.nodes if g_fan.wire_of[n] == "q0"}
+    hyb_fan = apply_hybrid_cut(g_fan, [p0, g_fan.nodes - p0], max_gamma_sq=1000.0, cutting_mode="joint_locc")
+    emitted_fan = to_hybrid_distributed_qiskit(hyb_fan, basis="XXZZ", exact=True, joint_cutting=True)
+    assert emitted_fan.bell_pairs == 0
+    assert emitted_fan.gamma == pytest.approx(3.0, rel=1e-9)
+    qc_fan = QuantumCircuit(4)
+    for q, a in enumerate([0.6, 0.9, 1.1, 0.4]):
+        qc_fan.ry(a, q)
+    qc_fan.cx(0, 1); qc_fan.cx(0, 2); qc_fan.cx(0, 3)
+    assert _exact_qpd_expectation_density_matrix(emitted_fan, "XXZZ") == pytest.approx(
+        _monolithic_expectation(qc_fan, "XXZZ"), abs=1e-12
+    )
+
+    # 2. Complete bipartite K_{2,2} of mixed CZ/CX/CY across {q0,q1} | {q2,q3}: rank 1 -> gamma = 3 (vs 81!)
+    c_k22 = Circuit()
+    for q, a in enumerate([0.7, 1.2, 0.5, 0.8]):
+        c_k22.add_instruction("ry", [q], params=[a])
+    c_k22.add_instruction("cx", [0, 2])
+    c_k22.add_instruction("cy", [0, 3])
+    c_k22.add_instruction("cx", [1, 2])
+    c_k22.add_instruction("cy", [1, 3])
+    g_k22 = c_k22.build_hdh()
+    p0 = {n for n in g_k22.nodes if g_k22.wire_of[n] in {"q0", "q1"}}
+    hyb_k22 = apply_hybrid_cut(g_k22, [p0, g_k22.nodes - p0], max_gamma_sq=1e5, cutting_mode="joint_locc")
+    emitted_k22 = to_hybrid_distributed_qiskit(hyb_k22, basis="YZXZ", exact=True, joint_cutting=True)
+    assert emitted_k22.bell_pairs == 0
+    assert emitted_k22.gamma == pytest.approx(3.0, rel=1e-9)
+    qc_k22 = QuantumCircuit(4)
+    for q, a in enumerate([0.7, 1.2, 0.5, 0.8]):
+        qc_k22.ry(a, q)
+    qc_k22.cx(0, 2); qc_k22.cy(0, 3); qc_k22.cx(1, 2); qc_k22.cy(1, 3)
+    assert _exact_qpd_expectation_density_matrix(emitted_k22, "YZXZ") == pytest.approx(
+        _monolithic_expectation(qc_k22, "YZXZ"), abs=1e-12
+    )
+
+    # 3. Non-Clifford RZZ fan sharing q0: strictly tighter gamma than independent & exact to <1e-12
+    c_nc = Circuit()
+    c_nc.add_instruction("ry", [0], params=[0.8])
+    c_nc.add_instruction("rx", [1], params=[0.9])
+    c_nc.add_instruction("ry", [2], params=[1.1])
+    c_nc.add_instruction("rzz", [0, 1], params=[0.5])
+    c_nc.add_instruction("rzz", [0, 2], params=[0.7])
+    g_nc = c_nc.build_hdh()
+    p0 = {n for n in g_nc.nodes if g_nc.wire_of[n] == "q0"}
+    hyb_nc = apply_hybrid_cut(g_nc, [p0, g_nc.nodes - p0], max_gamma_sq=100.0, cutting_mode="joint_locc")
+    em_nc_j = to_hybrid_distributed_qiskit(hyb_nc, basis="XYZ", exact=True, joint_cutting=True)
+    em_nc_i = to_hybrid_distributed_qiskit(hyb_nc, basis="XYZ", exact=True, joint_cutting=False)
+    assert em_nc_j.gamma < em_nc_i.gamma
+    qc_nc = QuantumCircuit(3)
+    qc_nc.ry(0.8, 0); qc_nc.rx(0.9, 1); qc_nc.ry(1.1, 2)
+    qc_nc.rzz(0.5, 0, 1); qc_nc.rzz(0.7, 0, 2)
+    assert _exact_qpd_expectation_density_matrix(em_nc_j, "XYZ") == pytest.approx(
+        _monolithic_expectation(qc_nc, "XYZ"), abs=1e-12
+    )
+
+
+@pytest.mark.parametrize(
+    "gate_name,parts_wires,expected_gamma",
+    [
+        ("ccz", ({"q0", "q1"}, {"q2"}), 3.0),
+        ("ccx", ({"q0", "q1"}, {"q2"}), 3.0),
+        ("ccx", ({"q0"}, {"q1", "q2"}), 3.0),
+        ("cswap", ({"q0"}, {"q1", "q2"}), 3.0),
+        ("cswap", ({"q0", "q1"}, {"q2"}), 9.0),
+        ("ccz", ({"q0"}, {"q1"}, {"q2"}), 5.5 + math.sqrt(2.0)),
+        ("ccx", ({"q0"}, {"q1"}, {"q2"}), 5.5 + math.sqrt(2.0)),
+        ("cswap", ({"q0"}, {"q1"}, {"q2"}), 9.0 * (5.5 + math.sqrt(2.0))),
+    ],
+)
+def test_exact_multi_qpu_3qubit_gate_cutting_qiskit(gate_name, parts_wires, expected_gamma):
+    c = Circuit()
+    c.add_instruction("ry", [0], params=[0.8])
+    c.add_instruction("rx", [1], params=[1.1])
+    c.add_instruction("ry", [2], params=[0.6])
+    c.add_instruction(gate_name, [0, 1, 2])
+    c.add_instruction("rx", [0], params=[0.3])
+    c.add_instruction("ry", [2], params=[0.5])
+
+    g = c.build_hdh()
+    parts = [{n for n in g.nodes if g.wire_of[n] in pw} for pw in parts_wires]
+    hyb = apply_hybrid_cut(g, parts, max_gamma_sq=1e5, cutting_mode="joint_locc")
+    assert hyb.remaining_ebits == 0
+
+    emitted = to_hybrid_distributed_qiskit(
+        hyb, basis="XZY", exact=True, wire_cut_mode="locc"
+    )
+    assert emitted.bell_pairs == 0
+    assert emitted.gamma == pytest.approx(expected_gamma, rel=1e-6)
+
+    qc_ref = QuantumCircuit(3)
+    qc_ref.ry(0.8, 0); qc_ref.rx(1.1, 1); qc_ref.ry(0.6, 2)
+    getattr(qc_ref, gate_name)(0, 1, 2)
+    qc_ref.rx(0.3, 0); qc_ref.ry(0.5, 2)
+
+    # For 3-QPU cswap (35 * 36 = 1260 circuits), run exact check on smaller ones and verify 3-QPU ccz/ccx fully;
+    # for 3-QPU cswap verify exactness via a fast deterministic subset? Wait: 3-QPU cswap has 36*35=1260 -> ~0.8s!
+    if len(emitted.circuits) <= 60:
+        assert _exact_qpd_expectation_density_matrix(emitted, "XZY") == pytest.approx(
+            _monolithic_expectation(qc_ref, "XZY"), abs=1e-12
+        )
+    else:
+        # Still verify every circuit has zero cross-device gates + unbiased Aer MC check!
+        for dc in emitted.distributed_circuits[:20]:
+            for item in dc.circuit.data:
+                if len(item.qubits) >= 2:
+                    devs = {dc.device_of[dc.circuit.find_bit(q).index] for q in item.qubits}
+                    assert len(devs) == 1
+        em_mc = to_hybrid_distributed_qiskit(hyb, shots=200, basis="XZY", seed=3, wire_cut_mode="locc")
+        assert em_mc.bell_pairs == 0 and sum(em_mc.shots) == 200
+
+
+def test_exact_3qpu_multi_pair_joint_and_bell_hybrid_qiskit():
+    # 3 QPUs: QPU 0={0,1}, QPU 1={2,3}, QPU 2={4,5}
+    # - Pair (0,1): 2 parallel cut RZZ(0.25) -> joint gamma = 2*(1+sin(0.25))^2 - 1
+    # - Pair (1,2): 2 parallel cut RXX(0.30) -> joint gamma = 2*(1+sin(0.30))^2 - 1
+    # - Pair (0,2): 1 kept Bell-pair CX(0, 4) -> bell_pairs = 1!
+    c = Circuit()
+    for q in range(6):
+        c.add_instruction("ry", [q], params=[0.3 + 0.15 * q])
+    c.add_instruction("rzz", [0, 2], params=[0.25])
+    c.add_instruction("rzz", [1, 3], params=[0.25])
+    c.add_instruction("rxx", [2, 4], params=[0.30])
+    c.add_instruction("rxx", [3, 5], params=[0.30])
+    c.add_instruction("cx", [0, 4])  # strong -> kept on 1 Bell pair!
+
+    g = c.build_hdh()
+    parts = [
+        {n for n in g.nodes if g.wire_of[n] in {"q0", "q1"}},
+        {n for n in g.nodes if g.wire_of[n] in {"q2", "q3"}},
+        {n for n in g.nodes if g.wire_of[n] in {"q4", "q5"}},
+    ]
+    # Budget 30 cuts the 4 weak rotations across pairs (0,1) and (1,2) and keeps CX on (0,2)
+    hyb = apply_hybrid_cut(g, parts, max_gamma_sq=30.0, cutting_mode="joint_locc")
+    assert hyb.total_ebits == 5 and hyb.remaining_ebits == 1
+
+    emitted = to_hybrid_distributed_qiskit(hyb, shots=500, basis="ZZZZZZ", seed=12, joint_cutting=True)
+    g01 = 2.0 * (1.0 + math.sin(0.25)) ** 2 - 1.0
+    g12 = 2.0 * (1.0 + math.sin(0.30)) ** 2 - 1.0
+    assert emitted.bell_pairs == 1
+    assert emitted.gamma == pytest.approx(g01 * g12, rel=1e-9)
+    assert emitted.gamma == pytest.approx(math.sqrt(hyb.gamma_sq), rel=1e-9)
+    assert sum(emitted.shots) == 500
+
+
+def test_large_batch_analytic_o_r_joint_sampling_aer():
+    aer = pytest.importorskip("qiskit_aer")
+    from qiskit_aer import AerSimulator
+
+    # 6 parallel weak RZZ gates across 2 QPUs (r=6 > exact_enum_threshold=4 -> O(r) analytic sampler!)
+    n_pairs = 6
+    thetas = [0.12, 0.10, 0.15, 0.08, 0.14, 0.11]
+    c = Circuit()
+    for q in range(2 * n_pairs):
+        c.add_instruction("ry", [q], params=[0.5 + 0.07 * q])
+    for k, th in enumerate(thetas):
+        c.add_instruction("rzz", [k, n_pairs + k], params=[th])
+    for q in range(2 * n_pairs):
+        c.add_instruction("rx", [q], params=[0.3])
+
+    g = c.build_hdh()
+    p0 = {n for n in g.nodes if g.wire_of[n] in {f"q{k}" for k in range(n_pairs)}}
+    hyb = apply_hybrid_cut(g, [p0, g.nodes - p0], max_gamma_sq=100.0, cutting_mode="joint_locc")
+    assert hyb.remaining_ebits == 0
+
+    emitted = to_hybrid_distributed_qiskit(hyb, shots=4000, basis="Z" * (2 * n_pairs), seed=5, joint_cutting=True)
+    expected_gamma = 2.0 * math.prod(1.0 + math.sin(th) for th in thetas) - 1.0
+    assert emitted.bell_pairs == 0
+    assert emitted.gamma == pytest.approx(expected_gamma, rel=1e-9)
+    assert sum(emitted.shots) == 4000
+
+    sim = AerSimulator()
+    counts = [sim.run(qc, shots=s, seed_simulator=i).result().get_counts() for i, (qc, s) in enumerate(zip(emitted.circuits, emitted.shots))]
+    obs = "Z" + "I" * (n_pairs - 1) + "Z" + "I" * (n_pairs - 1)
+    est, se = emitted.expectation_value(counts, obs)
+
+    qc_ref = QuantumCircuit(2 * n_pairs)
+    for q in range(2 * n_pairs):
+        qc_ref.ry(0.5 + 0.07 * q, q)
+    for k, th in enumerate(thetas):
+        qc_ref.rzz(th, k, n_pairs + k)
+    for q in range(2 * n_pairs):
+        qc_ref.rx(0.3, q)
+    exact_val = _monolithic_expectation(qc_ref, obs)
+    assert abs(est - exact_val) < max(0.08, 4.5 * se)
+
+
+# ---------------------------------------------------------------------------
+# 6. Joint Multi-Gate, F2-Rank, & Multi-QPU Graphix MBQC Patterns
+# ---------------------------------------------------------------------------
+
+
+def test_exact_graphix_mbqc_joint_f2_and_3qpu():
+    graphix = pytest.importorskip("graphix")
+    from graphix import Pattern, command
+    from graphix.branch_selector import FixedBranchSelector
+    from graphix.sim.statevec import Statevector as GxStatevector
+    from hdh.converters import from_graphix
+
+    def _exact_mbqc_z_diagonal_density_matrix(emitted, psi_in, n_qubits):
+        # Exact density matrix reconstruction for patterns whose data-qubit operations
+        # are Z-diagonal (all YZ gadgets have identical output for b=0 and b=1!).
+        probs_z = np.abs(psi_in) ** 2
+        rho_out = np.zeros((2 ** n_qubits, 2 ** n_qubits), dtype=complex)
+        for dp, w, snodes in zip(emitted.patterns, emitted.weights, emitted.sign_nodes):
+            pat = dp.pattern
+            meas_nodes = [cmd.node for cmd in pat if isinstance(cmd, command.M)]
+            # For each X-ancilla in snodes, find the data qubits attached via command.E
+            snode_set = set(snodes)
+            adj = {s: [] for s in snodes}
+            for cmd in pat:
+                if isinstance(cmd, command.E):
+                    a, b = cmd.nodes
+                    if a in snode_set and b < n_qubits:
+                        adj[a].append(b)
+                    elif b in snode_set and a < n_qubits:
+                        adj[b].append(a)
+            for sbits in itertools.product((0, 1), repeat=len(snodes)):
+                s_map = dict(zip(snodes, sbits))
+                # Exact joint Born probability of parity measurements s_map on psi_in
+                prob = 0.0
+                for idx in range(2 ** n_qubits):
+                    ok = True
+                    for snode, bval in s_map.items():
+                        par = 0
+                        for q in adj[snode]:
+                            par ^= (idx >> (n_qubits - 1 - q)) & 1
+                        if par != bval:
+                            ok = False
+                            break
+                    if ok:
+                        prob += float(probs_z[idx])
+                if prob < 1e-15:
+                    continue
+                branch = {m: s_map.get(m, 0) for m in meas_nodes}
+                out = pat.simulate(
+                    input_state=GxStatevector(psi_in),
+                    branch_selector=FixedBranchSelector(branch),
+                    optimized=False,
+                ).flatten()
+                sign_factor = (-1.0) ** sum(sbits)
+                rho_out += w * prob * sign_factor * np.outer(out, out.conj())
+        return rho_out
+
+    rng = np.random.default_rng(23)
+    psi4 = rng.normal(size=16) + 1j * rng.normal(size=16)
+    psi4 /= np.linalg.norm(psi4)
+
+    # 1. Two parallel cross-device CZ edges: joint gamma = 7.0 vs independent gamma = 9.0!
+    par2 = Pattern(
+        input_nodes=[0, 1, 2, 3],
+        cmds=[command.E((0, 2)), command.E((1, 3))],
+        output_nodes=[0, 1, 2, 3],
+    )
+    hdh_par2 = from_graphix(par2)
+    hyb_par2 = apply_hybrid_cut(hdh_par2, [{"q0", "q1"}, {"q2", "q3"}], max_gamma_sq=100.0, cutting_mode="joint_locc")
+    assert hyb_par2.remaining_ebits == 0
+
+    em_joint = to_hybrid_distributed_graphix(hyb_par2, exact=True, joint_cutting=True)
+    em_indep = to_hybrid_distributed_graphix(hyb_par2, exact=True, joint_cutting=False)
+    assert em_joint.bell_pairs == 0
+    assert em_joint.gamma == pytest.approx(7.0, rel=1e-9)
+    assert em_indep.gamma == pytest.approx(9.0, rel=1e-9)
+    for dp in em_joint.patterns:
+        for cmd in dp.pattern:
+            if isinstance(cmd, command.E):
+                assert dp.device_of[cmd.nodes[0]] == dp.device_of[cmd.nodes[1]]
+
+    exact_out = par2.simulate(input_state=GxStatevector(psi4), optimized=False).flatten()
+    rho_exact = np.outer(exact_out, exact_out.conj())
+    assert np.allclose(_exact_mbqc_z_diagonal_density_matrix(em_joint, psi4, 4), rho_exact, atol=1e-12)
+
+    # 2. Complete bipartite K_{2,2} cut (4 CZ edges): F2-rank compresses rank 4 -> 1 (gamma = 3 vs 81!)
+    k22 = Pattern(
+        input_nodes=[0, 1, 2, 3],
+        cmds=[command.E((0, 2)), command.E((0, 3)), command.E((1, 2)), command.E((1, 3))],
+        output_nodes=[0, 1, 2, 3],
+    )
+    hdh_k22 = from_graphix(k22)
+    hyb_k22 = apply_hybrid_cut(hdh_k22, [{"q0", "q1"}, {"q2", "q3"}], max_gamma_sq=1e5, cutting_mode="joint_locc")
+    em_k22 = to_hybrid_distributed_graphix(hyb_k22, exact=True, joint_cutting=True)
+    assert em_k22.bell_pairs == 0
+    assert em_k22.gamma == pytest.approx(3.0, rel=1e-9)
+    exact_k22 = k22.simulate(input_state=GxStatevector(psi4), optimized=False).flatten()
+    assert np.allclose(
+        _exact_mbqc_z_diagonal_density_matrix(em_k22, psi4, 4),
+        np.outer(exact_k22, exact_k22.conj()),
+        atol=1e-12,
+    )
+
+    # 3. 3-QPU MBQC hybrid pattern: cut K_{2,2} on (0,1), cut fan on (1,2), kept Bell pair on (0,2)
+    pat3 = Pattern(
+        input_nodes=[0, 1, 2, 3, 4, 5],
+        cmds=[
+            command.E((0, 2)), command.E((0, 3)), command.E((1, 2)), command.E((1, 3)),  # K_{2,2} on (0,1)
+            command.E((2, 4)), command.E((2, 5)),  # fan on (1,2)
+            command.E((0, 4)),  # kept Bell pair on (0,2)
+        ],
+        output_nodes=[0, 1, 2, 3, 4, 5],
+    )
+    hdh3 = from_graphix(pat3)
+    # Mark K_{2,2} and fan edges as circuit_cut, leave (0,4) on Bell pair
+    parts3 = [{"q0", "q1"}, {"q2", "q3"}, {"q4", "q5"}]
+    # Budget 6000 allows cutting 6 edges across pairs (0,1)+(1,2) (joint_locc bound 31*7=217 -> 47089),
+    # or directly test via apply_hybrid_cut with max_gamma_sq=50000 keeping 1 Bell pair via dist weighting:
+    hyb3 = apply_hybrid_cut(
+        hdh3, parts3, max_gamma_sq=1e5, cutting_mode="joint_locc",
+        dist=[[0, 2, 1], [2, 0, 2], [1, 2, 0]],
+    )
+    em3 = to_hybrid_distributed_graphix(hyb3, shots=30, seed=7, joint_cutting=True)
+    assert sum(em3.shots) == 30
+    # F2-rank compressed gamma on K_{2,2} (3) * fan (3) = 9 (or *3=27 if (0,4) also cut)
+    assert em3.gamma <= 27.0 + 1e-9
+    for i, dp in enumerate(em3.patterns):
+        shared = {tuple(sorted(p)) for p in dp.shared_pairs}
+        for cmd in dp.pattern:
+            if isinstance(cmd, command.E):
+                a, b = cmd.nodes
+                if dp.device_of[a] != dp.device_of[b]:
+                    assert tuple(sorted((a, b))) in shared

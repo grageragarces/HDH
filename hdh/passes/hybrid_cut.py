@@ -67,6 +67,18 @@ _TWO_EBIT_2Q_GATES: Set[str] = {
     "dcx",
 }
 
+# 3-qubit multi-QPU gates: CCZ / CCX (Toffoli) and CSWAP (Fredkin)
+_TOFFOLI_3Q_GATES: Set[str] = {
+    "ccz",
+    "ccx",
+    "toffoli",
+}
+
+_FREDKIN_3Q_GATES: Set[str] = {
+    "cswap",
+    "fredkin",
+}
+
 # Parameterized 2-qubit Pauli rotations exp(-i * (theta / 2) * P1 x P2): effective angle = theta
 _PAULI_ROT_2Q_GATES: Set[str] = {
     "rzz",
@@ -236,6 +248,7 @@ def _edge_cutting_profile(
     edge: Hyperedge,
     spanned_parts: Tuple[int, ...],
     dist_weight: float = 1.0,
+    node_to_part: Optional[Dict[str, int]] = None,
 ) -> Tuple[Optional[HybridCutEdgeInfo], Optional[str]]:
     """Compute ``(HybridCutEdgeInfo, None)`` for a quantum hyperedge, or ``(None, error_reason)``."""
     raw_name = hdh.gate_name.get(edge, "")
@@ -430,10 +443,104 @@ def _edge_cutting_profile(
                 None,
             )
 
+    # 5. Three-qubit multi-QPU gates (CCZ, CCX/Toffoli, CSWAP/Fredkin)
+    if n_wires == 3:
+        if base_name in _TOFFOLI_3Q_GATES:
+            if n_parts <= 2:
+                # Bipartite CCZ/CCX has Schmidt rank 2 (1 ebit, gamma = 3, alpha = ln 2).
+                return (
+                    HybridCutEdgeInfo(
+                        edge=edge,
+                        gate_name=raw_name,
+                        spanned_partitions=spanned_parts,
+                        ebits=1,
+                        weighted_ebits=1.0 * dist_weight,
+                        log_gamma_sq_lo=2.0 * math.log(3.0),
+                        alpha_locc=math.log(2.0),
+                        is_wire_cut=False,
+                        is_m_independent=False,
+                    ),
+                    None,
+                )
+            # 3-QPU nested QPD: gamma = 5.5 + sqrt(2) ~= 6.9142, saving 2 Bell pairs.
+            gamma_3 = 5.5 + math.sqrt(2.0)
+            return (
+                HybridCutEdgeInfo(
+                    edge=edge,
+                    gate_name=raw_name,
+                    spanned_partitions=spanned_parts,
+                    ebits=2,
+                    weighted_ebits=2.0 * dist_weight,
+                    log_gamma_sq_lo=2.0 * math.log(gamma_3),
+                    alpha_locc=math.log(gamma_3),
+                    is_wire_cut=False,
+                    is_m_independent=False,
+                ),
+                None,
+            )
+        if base_name in _FREDKIN_3Q_GATES:
+            targets_colocated = False
+            if n_parts <= 2 and node_to_part is not None and edge in hdh.edge_args:
+                qargs = hdh.edge_args[edge][0]
+                if len(qargs) == 3:
+                    t1_wire, t2_wire = f"q{qargs[1][0]}", f"q{qargs[2][0]}"
+                    t1_parts = {node_to_part[n] for n in edge if hdh.wire_of.get(n) == t1_wire and n in node_to_part}
+                    t2_parts = {node_to_part[n] for n in edge if hdh.wire_of.get(n) == t2_wire and n in node_to_part}
+                    if t1_parts and t1_parts == t2_parts:
+                        targets_colocated = True
+            if n_parts <= 2 and targets_colocated:
+                # Targets co-located: local CX + bipartite CCX + local CX -> 1 ebit, gamma = 3.
+                return (
+                    HybridCutEdgeInfo(
+                        edge=edge,
+                        gate_name=raw_name,
+                        spanned_partitions=spanned_parts,
+                        ebits=1,
+                        weighted_ebits=1.0 * dist_weight,
+                        log_gamma_sq_lo=2.0 * math.log(3.0),
+                        alpha_locc=math.log(2.0),
+                        is_wire_cut=False,
+                        is_m_independent=False,
+                    ),
+                    None,
+                )
+            if n_parts <= 2:
+                # Targets split across 2 QPUs: bounce lone target via two LOCC wire cuts -> 2 ebits, gamma = 9.
+                return (
+                    HybridCutEdgeInfo(
+                        edge=edge,
+                        gate_name=raw_name,
+                        spanned_partitions=spanned_parts,
+                        ebits=2,
+                        weighted_ebits=2.0 * dist_weight,
+                        log_gamma_sq_lo=2.0 * math.log(9.0),
+                        alpha_locc=2.0 * math.log(2.0),
+                        is_wire_cut=False,
+                        is_m_independent=False,
+                    ),
+                    None,
+                )
+            # 3-QPU CSWAP via CX(t2, t1) * CCX(c, t1, t2) * CX(t2, t1): 2 ebits, gamma = 9 * (5.5 + sqrt(2)).
+            gamma_3 = 9.0 * (5.5 + math.sqrt(2.0))
+            return (
+                HybridCutEdgeInfo(
+                    edge=edge,
+                    gate_name=raw_name,
+                    spanned_partitions=spanned_parts,
+                    ebits=2,
+                    weighted_ebits=2.0 * dist_weight,
+                    log_gamma_sq_lo=2.0 * math.log(gamma_3),
+                    alpha_locc=math.log(gamma_3),
+                    is_wire_cut=False,
+                    is_m_independent=False,
+                ),
+                None,
+            )
+
     return (
         None,
         f"Unsupported quantum hyperedge {raw_name!r} touching {n_wires} wire(s): "
-        f"only HamiltonModel blocks, MBQC 'E' edges, supported 2-qubit Circuit gates, "
+        f"only HamiltonModel blocks, MBQC 'E' edges, supported 2-/3-qubit Circuit gates, "
         f"wire cuts, or edges with explicit edge_metadata['cut_log_gamma_sq'] are supported.",
     )
 
@@ -655,7 +762,9 @@ def apply_hybrid_cut(
         if len(spanned) <= 1:
             continue
         d_weight = _pair_distance_weight(spanned, dist)
-        info, err = _edge_cutting_profile(work_hdh, edge, spanned, dist_weight=d_weight)
+        info, err = _edge_cutting_profile(
+            work_hdh, edge, spanned, dist_weight=d_weight, node_to_part=node_to_part
+        )
         if err is not None or info is None:
             raise ValueError(f"Incompatible cross-partition hyperedge: {err}")
         cross_profiles.append(info)
