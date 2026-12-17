@@ -8,6 +8,7 @@ nav:
   - Distributed Hamiltonian Compilation: hamilton.md
   - Visualizing HDHs: vis.md
   - Partitioning HDHs for distribution: passes.md
+  - External Cutters & SOTA Benchmarks: external_cutters.md
   - API Reference: api.md
   # - Contribution guide: contribution.md
   - Related publications and information: literature.md

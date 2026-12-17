@@ -1,6 +1,6 @@
 # HDH Partitioning Utilities
 
-Here is an overview of the partitioning utilities available in the HDH library.
+Here is an overview of the partitioning utilities available in the HDH library. For benchmarking HDH's internal cutters against external DQC compilers, circuit-cutting libraries, and classical hypergraph partitioners (including isolated comparison environments), see [External Cutters & SOTA Benchmarks](external_cutters.md).
 
 ---
 
