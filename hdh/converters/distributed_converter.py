@@ -408,24 +408,18 @@ class _Distributor:
 
     def _multi_qubit_gate(self, op) -> None:
         gate = _rebuild_gate(op)
-        if op.conditional:
-            # One step per qubit; nothing in the HDH joins the qubits.
-            gate_time = max(op.qubit_times)
-            before = [self.at[q][0] for q in op.qubits]
-            after = [self._advance(q, t) for q, t in zip(op.qubits, op.qubit_times)]
-        else:
-            # Three stages: reach the gate, the gate itself, leave the gate.
-            end = op.qubit_times[0]
-            gate_time = end - 1
-            for q in op.qubits:
-                self._move(q, self._advance(q, end - 2), end - 2)
-            before = [self.at[q][0] for q in op.qubits]
-            edge = {self.node_at[q] for q in op.qubits}
-            after = [self._advance(q, gate_time, role=None) for q in op.qubits]
-            edge |= {self.node_at[q] for q in op.qubits}
+        # Three stages: reach the gate, the gate itself, leave the gate.
+        end = op.qubit_times[0]
+        gate_time = end - 1
+        for q in op.qubits:
+            self._move(q, self._advance(q, end - 2), end - 2)
+        before = [self.at[q][0] for q in op.qubits]
+        edge = {self.node_at[q] for q in op.qubits}
+        after = [self._advance(q, gate_time, role=None) for q in op.qubits]
+        edge |= {self.node_at[q] for q in op.qubits}
 
         device, shared = self._plan(op, gate, before, after)
-        if not op.conditional and len({*before, *after}) > 1:
+        if len({*before, *after}) > 1:
             role = EdgeRole.TELEGATE if shared else EdgeRole.TELEDATA
             self.edge_roles[frozenset(edge)] = role.value
 
@@ -442,9 +436,8 @@ class _Distributor:
 
         for q, d in zip(op.qubits, after):
             self._move(q, d, gate_time)
-        if not op.conditional:
-            for q in op.qubits:
-                self._move(q, self._advance(q, end), end)
+        for q in op.qubits:
+            self._move(q, self._advance(q, end), end)
 
     def _plan(self, op, gate: Gate, before: List[int], after: List[int]) -> Tuple[int, Set[int]]:
         """Choose where to run a gate: ``(device, operands shared by telegate)``.

@@ -21,7 +21,12 @@
   and LO/LOCC wire cuts in Qiskit; local `CZ` and LOCC wire cuts in Graphix), with
   automatic joint multi-gate LOCC batching (`joint_cutting=True`), F2-rank seam
   compression, `O(r)` analytic Monte Carlo sampling, exact enumeration, and
-  `expectation_value` estimators.
+  `expectation_value` estimators (#117).
+- `from_cirq` supports gates that depend on a measurement, such as
+  `cirq.X(q).with_classical_controls("m")` (#110).
+- `to_pennylane` converts all of Qiskit's standard gates (#111), and `to_qiskit` converts
+  PennyLane's `Rot` and gates made with `qml.ctrl`, `qml.adjoint` and `qml.pow`, if they
+  are equal to a standard gate.
 
 ### Fixed
 
@@ -48,16 +53,34 @@
   control qubits, so partitioning gave too low a cost for these circuits.
 - `from_cirq` expands sub-circuits, recognises resets, and gives each measurement of a
   qubit its own bit. The second result used to replace the first.
-- `from_cirq` gives an error for gates that depend on a measurement, and for
-  `invert_mask` and `confusion_map`. It used to ignore the condition or the change.
+- `from_cirq` gives an error for `invert_mask` and `confusion_map`, which it used to
+  ignore.
+- `to_pennylane` keeps measurements in order (#114). It could swap a measurement with the
+  next gate on the same qubit, depending on chance, and it dropped the second of two
+  measurements in a row.
+- `from_pennylane` gives an error for conditions other than "this measurement gives 1",
+  such as `m == 0`, `m1 & m2` and if/else, and for `postselect` (#114). It used to treat
+  them all as "gives 1", so gates ran when they shouldn't.
+- `from_pennylane` accepts `QubitUnitary`, which crashed, and `Barrier` and `Identity` no
+  longer count as a link between qubits (#114).
+- `from_qiskit` keeps conditions written with Qiskit 1's `c_if`, or with `if` in OpenQASM,
+  and uses the right qubits for an `if_test` with a ready-made block (#114).
+- A gate on several qubits that depends on a measurement now links its qubits (#115).
+  Cutting one used to cost no quantum communication, so partitioners could split these
+  gates for free.
 
 ### Changed
 
+- Circuits with a conditional gate on several qubits get a different HDH, with the same
+  three stages as any other gate on several qubits (#115). Their partitions and costs can
+  change. Other circuits aren't affected.
 - `to_qiskit`, `partitions_to_qiskit` and `to_pennylane` give an error for a gate they
   can't rebuild, such as one defined by a matrix. They used to leave it out, or replace
   it, with a warning. Decompose these gates before building the HDH.
 - They also give an error for a gate whose angles are missing, such as a Qiskit
   `Parameter` without a value. The angles used to be set to 0, with a warning.
+- `from_qiskit` gives an error for loops, `switch`, `box` and `store` (#114). A loop used to
+  count as one gate, however many gates it had.
 - `from_cirq` uses the name of the gate that is applied, such as `t` or `rx`, where it
   used to say `z` or `x`.
 

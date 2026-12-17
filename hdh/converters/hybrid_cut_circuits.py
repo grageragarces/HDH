@@ -1100,6 +1100,18 @@ class _HybridQiskitDistributor(_Distributor):
         self.measured.add(old_qubit)
         self.at[q] = (target, new_qubit)
 
+    def _step(self, q: int, time: int) -> int:
+        """Take qubit ``q`` to its state at ``time`` and return that state's device.
+
+        If the step changes device, the qubit is teleported, or its wire is cut if the
+        hyperedge between the two states is marked as a circuit cut.
+        """
+        edge = frozenset({self.node_at[q], self.hdh.node_id(f"q{q}", time)})
+        role = None if _is_circuit_cut_edge(self.hdh, edge) else EdgeRole.TELEDATA.value
+        device = self._advance(q, time, role=role)
+        self._move_with_edge(q, device, time, edge)
+        return device
+
     def _measure(self, op) -> None:
         self._flush_touching(op.qubits)
         super()._measure(op)
@@ -1107,10 +1119,7 @@ class _HybridQiskitDistributor(_Distributor):
     def _single_qubit_gate(self, op) -> None:
         (q,), (time,) = op.qubits, op.qubit_times
         self._flush_touching([q])
-        prev_node = self.node_at[q]
-        cur_node = self.hdh.node_id(f"q{q}", time)
-        device = self._advance(q, time)
-        self._move_with_edge(q, device, time, frozenset({prev_node, cur_node}))
+        device = self._step(q, time)
         self._apply(op, _rebuild_gate(op), [self.at[q][1]], device, time)
 
     def _emit_cut_ccz(self, q0: int, q1: int, q2: int) -> None:
@@ -1241,10 +1250,7 @@ class _HybridQiskitDistributor(_Distributor):
         gate_time = end - 1
         # Stage 1 transitions (may themselves be wire cuts!)
         for q in op.qubits:
-            prev_node = self.node_at[q]
-            mid_node = self.hdh.node_id(f"q{q}", end - 2)
-            target_dev = self._advance(q, end - 2)
-            self._move_with_edge(q, target_dev, end - 2, frozenset({prev_node, mid_node}))
+            self._step(q, end - 2)
 
         before = [self.at[q][0] for q in op.qubits]
         edge_nodes = {self.node_at[q] for q in op.qubits}
@@ -1252,7 +1258,9 @@ class _HybridQiskitDistributor(_Distributor):
         edge_nodes |= {self.node_at[q] for q in op.qubits}
         stage2_edge = frozenset(edge_nodes)
 
-        if not _is_circuit_cut_edge(self.hdh, stage2_edge):
+        if _is_circuit_cut_edge(self.hdh, stage2_edge):
+            self._emit_cut_gate(op, gate_time, before, after)
+        else:
             self._flush_touching(op.qubits)
             gate = _rebuild_gate(op)
             device, shared = self._plan(op, gate, before, after)
@@ -1272,16 +1280,22 @@ class _HybridQiskitDistributor(_Distributor):
             self._apply(op, gate, operands, device, gate_time)
             for i, copy in copies.items():
                 self._unshare(op.qubits[i], copy, device)
-            for q, post_dev in zip(op.qubits, after):
-                self._move(q, post_dev, gate_time)
-            return
 
-        # Cut 3-qubit gate (2-QPU or 3-QPU)!
+        for q, post_dev in zip(op.qubits, after):
+            if self.at[q][0] != post_dev:
+                self._flush_touching([q])
+            self._move(q, post_dev, gate_time)
+        # Stage 3 transitions (may be wire cuts too)
+        for q in op.qubits:
+            self._step(q, end)
+
+    def _emit_cut_gate(
+        self, op, gate_time: int, before: List[int], after: List[int]
+    ) -> None:
+        """Emit a cut 2- or 3-qubit gate with zero Bell pairs (joint-batched when eligible)."""
         if len(op.qubits) == 3:
             self._flush_touching(op.qubits)
             self._emit_cut_3q_gate(op, gate_time)
-            for q, post_dev in zip(op.qubits, after):
-                self._move(q, post_dev, gate_time)
             return
 
         if len(op.qubits) != 2:
@@ -1298,8 +1312,6 @@ class _HybridQiskitDistributor(_Distributor):
             opt0 = self._next_option(_wire_cut_options(self.wire_cut_mode))
             opt1 = self._next_option(_wire_cut_options(self.wire_cut_mode))
             self._emit_cut_swap(q0_idx, q1_idx, q0_bit, q1_bit, opt0, opt1, gate_time)
-            for q, post_dev in zip(op.qubits, after):
-                self._move(q, post_dev, gate_time)
             return
 
         # Try batching into a Joint Multi-Gate LOCC group when enabled and devices are fixed!
@@ -1322,8 +1334,6 @@ class _HybridQiskitDistributor(_Distributor):
 
         self._flush_touching(op.qubits)
         self._emit_single_cut_2q(op)
-        for q, post_dev in zip(op.qubits, after):
-            self._move(q, post_dev, gate_time)
 
     def _emit_cut_swap(
         self,

@@ -9,12 +9,11 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from hdh.hdh import HDH, Hyperedge, NodeID
-from qiskit.circuit import Clbit, ControlledGate, Instruction
+from qiskit.circuit import Clbit, Instruction
 from qiskit.circuit.controlflow import ControlFlowOp, IfElseOp
-from qiskit.circuit.library import get_standard_gate_name_mapping
 import re
 
-from hdh.converters._gates import angles_for, cannot_rebuild, qiskit_name
+from hdh.converters._gates import cannot_rebuild, standard_gate
 from hdh.models.circuit import Circuit
 
 # These converters target the circuit model only, whose HDHs name every
@@ -60,104 +59,75 @@ def _bit_index_from_cond_target(qc, target):
         return qc.clbits.index(target[0])
     raise NotImplementedError(f"Unsupported condition target type: {type(target)}")
 
-def _process_if_else_op(qc, instr, circuit):
+def _condition_bit(qc: QuantumCircuit, condition) -> int:
+    """Index of the bit that has to be 1 for a conditional gate to happen.
+
+    Raises:
+        NotImplementedError: For any other condition, because an HDH can't store it.
     """
-    Process an IfElseOp instruction and add it to the HDH circuit.
+    if not isinstance(condition, tuple):
+        raise NotImplementedError(
+            f"Expression-based conditions are not yet supported: {type(condition)}"
+        )
+    target, value = condition
+    if int(value) != 1:
+        raise NotImplementedError(f"Only conditions == 1 are supported, got {int(value)}")
+    return _bit_index_from_cond_target(qc, target)
 
-    An HDH conditional gate only fires when its bit is 1 and has no negated
-    form, so only the true branch of a single-bit ``== 1`` test can be
-    represented.
 
-    Args:
-        qc: QuantumCircuit
-        instr: IfElseOp instance
-        circuit: HDH Circuit object
+def _angles_of(instr: Instruction) -> Optional[List[float]]:
+    """The angles of a gate, or None if it has none, or if one has no value yet."""
+    try:
+        return [float(p) for p in getattr(instr, "params", None) or []] or None
+    except (TypeError, ValueError):  # a symbolic Parameter, or a matrix
+        return None
+
+
+def _add_if_else(qc: QuantumCircuit, item, circuit: Circuit) -> None:
+    """Add the gates of an `if_test` block, each with the condition of the block.
 
     Raises:
         NotImplementedError: For an ``else`` branch, an unsupported condition,
             or a body holding anything other than gates.
     """
-    # Extract condition - can be tuple or expr.Expr
-    cond = instr.condition
+    instr = item.operation
+    bit = _condition_bit(qc, instr.condition)
 
-    # Handle tuple condition: (Clbit|ClassicalRegister, int)
-    if isinstance(cond, tuple):
-        target, val = cond
-
-        # Only support condition value == 1 for now
-        if int(val) != 1:
-            raise NotImplementedError(
-                f"Only IfElseOp conditions == 1 are supported, got {val}"
-            )
-
-        bit_index = _bit_index_from_cond_target(qc, target)
-
-        # An empty (or barrier-only) else is a no-op and safe to drop.
-        false_body = instr.blocks[1] if len(instr.blocks) > 1 else None
-        if false_body is not None and any(
-            item.operation.name not in _METADATA_OPS for item in false_body.data
-        ):
-            raise NotImplementedError(
-                "IfElseOp else branches are not supported: HDH conditional "
-                "gates only fire when their bit is 1."
-            )
-
-        # Process true_body (blocks[0]) - executes when condition == 1
-        if len(instr.blocks) > 0:
-            true_body = instr.blocks[0]
-            for inner_item in true_body.data:
-                inner_instr, inner_qargs = inner_item.operation, inner_item.qubits
-                # Skip metadata instructions
-                if inner_instr.name in _METADATA_OPS:
-                    continue
-
-                # Each body instruction becomes a gate conditioned on bit_index;
-                # one that reads or writes bits of its own would be rewired
-                # onto that bit instead.
-                if isinstance(inner_instr, ControlFlowOp) or inner_item.clbits:
-                    raise NotImplementedError(
-                        f"IfElseOp bodies may only contain gates, got '{inner_instr.name}'"
-                    )
-
-                inner_qidx = [qc.qubits.index(q) for q in inner_qargs]
-                inner_params = getattr(inner_instr, "params", None) or []
-                try:
-                    inner_params = [float(p) for p in inner_params] or None
-                except (TypeError, ValueError):
-                    inner_params = None
-
-                # Use add_conditional_gate for cleaner code
-                if len(inner_qidx) == 1:
-                    # Single-qubit gate
-                    circuit.add_conditional_gate(
-                        classical_bit=bit_index,
-                        target_qubit=inner_qidx[0],
-                        gate_name=inner_instr.name,
-                        params=inner_params,
-                    )
-                else:
-                    # Multi-qubit gate
-                    circuit.add_conditional_gate(
-                        classical_bit=bit_index,
-                        target_qubit=inner_qidx[0],
-                        gate_name=inner_instr.name,
-                        additional_qubits=inner_qidx[1:],
-                        params=inner_params,
-                    )
-    else:
-        # For expr.Expr conditions, would need additional handling
+    # An empty (or barrier-only) else is a no-op and safe to drop.
+    body, *others = instr.blocks
+    if any(inner.operation.name not in _METADATA_OPS for block in others for inner in block.data):
         raise NotImplementedError(
-            f"Expression-based conditions are not yet supported: {type(cond)}"
+            "IfElseOp else branches are not supported: HDH conditional "
+            "gates only fire when their bit is 1."
         )
+
+    for inner in body.data:
+        gate = inner.operation
+        if gate.name in _METADATA_OPS:
+            continue
+        # One that reads or writes bits of its own would be rewired onto the condition's.
+        if (
+            isinstance(gate, ControlFlowOp) or inner.clbits
+            or getattr(gate, "condition", None) is not None
+        ):
+            raise NotImplementedError(f"IfElseOp bodies may only contain gates, got '{gate.name}'")
+        # The block has qubits of its own, which stand for those of the `if_test`, in order.
+        qubits = [qc.find_bit(item.qubits[body.find_bit(q).index]).index for q in inner.qubits]
+        circuit.add_instruction(
+            gate.name, qubits, [bit], cond_flag="p", params=_angles_of(gate)
+        )
+
 
 def from_qiskit(qc: QuantumCircuit) -> HDH:
     """Convert a Qiskit `QuantumCircuit` to an HDH.
 
-    Supports standard gates, measurement, and `if_test` blocks of gates
-    conditioned on a single classical bit equal to 1, without an ``else``.
+    Supports gates, measurement, and gates that depend on a single classical
+    bit being 1: `if_test` blocks of gates, without an ``else``, and Qiskit 1's
+    `c_if`.
 
     Raises:
-        NotImplementedError: For unsupported operations or conditions.
+        NotImplementedError: For other conditions, and for loops, `switch`,
+            `box` and `store`.
 
     Examples:
         >>> from qiskit import QuantumCircuit
@@ -169,32 +139,33 @@ def from_qiskit(qc: QuantumCircuit) -> HDH:
     circuit = Circuit()
 
     for item in qc.data:
-        instr, qargs, cargs = item.operation, item.qubits, item.clbits
+        instr = item.operation
         # Skip metadata instructions
         if instr.name in _METADATA_OPS:
             continue
-
-        # Get indices
-        q_indices = [qc.qubits.index(q) for q in qargs]
-        c_indices = [qc.clbits.index(c) for c in cargs]
-
-        # Handle IfElseOp
         if isinstance(instr, IfElseOp):
-            _process_if_else_op(qc, instr, circuit)
+            _add_if_else(qc, item, circuit)
             continue
+        if isinstance(instr, ControlFlowOp) or instr.name == "store":
+            raise NotImplementedError(
+                f"from_qiskit doesn't support '{instr.name}'. Write out its gates before building "
+                f"the HDH."
+            )
 
-        # Handle standard instructions
-        if instr.name == "measure":
-            circuit.add_instruction("measure", q_indices, c_indices)
+        qubits = [qc.find_bit(q).index for q in item.qubits]
+        bits = [qc.find_bit(c).index for c in item.clbits]
+        condition = getattr(instr, "condition", None)  # only in Qiskit 1
+        if condition is not None:
+            if bits:
+                raise NotImplementedError(
+                    f"A conditional '{instr.name}' that uses classical bits is not supported."
+                )
+            circuit.add_instruction(
+                instr.name, qubits, [_condition_bit(qc, condition)], cond_flag="p",
+                params=_angles_of(instr),
+            )
         else:
-            modifies_flags = [True] * len(q_indices)
-            raw_params = getattr(instr, "params", None) or []
-            try:
-                params = [float(p) for p in raw_params] or None
-            except (TypeError, ValueError):
-                # Unbound symbolic Parameter objects can't be stored as floats.
-                params = None
-            circuit.add_instruction(instr.name, q_indices, c_indices, modifies_flags, params=params)
+            circuit.add_instruction(instr.name, qubits, bits, params=_angles_of(instr))
 
     return circuit.build_hdh()
 
@@ -234,14 +205,6 @@ class _Operation:
         )
 
 
-# Qiskit's standard gates by name, and reset. A barrier-like delay and a global phase act on no
-# state, and a measurement is converted separately.
-_STANDARD_GATES = {
-    name: gate for name, gate in get_standard_gate_name_mapping().items()
-    if name not in {"measure", "delay", "global_phase"}
-}
-
-
 def _rebuild_gate(op: _Operation) -> Instruction:
     """The Qiskit gate for an operation of an HDH.
 
@@ -249,21 +212,10 @@ def _rebuild_gate(op: _Operation) -> Instruction:
         NotImplementedError: If it isn't one of Qiskit's standard gates, under any SDK's name.
         ValueError: If the HDH has the wrong number of angles for it.
     """
-    name = qiskit_name(op.name)
-    gate = _STANDARD_GATES.get(name)
-    options = {}
+    gate = standard_gate(op.name, op.params, len(op.qubits))
     if gate is None:
-        # Qiskit adds e.g. "_o0" to the name of a gate triggered by a control being 0.
-        name, _, state = name.rpartition("_o")
-        gate = _STANDARD_GATES.get(name)
-        if isinstance(gate, ControlledGate) and state.isdigit():
-            options["ctrl_state"] = int(state)
-        else:
-            gate = None
-    if gate is None or gate.num_qubits != len(op.qubits):
         raise cannot_rebuild(op.name, len(op.qubits), "Qiskit")
-    angles = angles_for(op.name, op.params, len(gate.params))
-    return gate.base_class(*angles, **options) if angles or options else gate
+    return gate
 
 
 def _check_is_circuit(hdh: HDH, action: str) -> None:
@@ -297,10 +249,9 @@ def _check_is_circuit(hdh: HDH, action: str) -> None:
 def _ordered_operations(hdh: HDH, *, include_circuit_cuts: bool = False) -> List[_Operation]:
     """Recover the instructions of a circuit HDH in an order that can be executed.
 
-    Timesteps alone don't give that order: a measurement shares its timestep
-    with the next gate on the same qubit, and a conditional gate can end at a
-    different time on each of its qubits. Operations are therefore ordered along
-    every wire they touch.
+    Timesteps alone don't give that order, because a measurement shares its
+    timestep with the next gate on the same qubit. Operations are therefore
+    ordered along every wire they touch.
 
     Raises:
         NotImplementedError: If a classical bit is reused in a way that leaves no

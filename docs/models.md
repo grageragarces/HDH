@@ -589,11 +589,19 @@ print(to_qiskit(from_cirq(circuit)).draw())
 
 The new circuit does the same as the original, but some gates have another name. Here, ``cirq.Z(b)**0.25`` becomes a ``t`` gate. A one-qubit gate that has no name in Qiskit becomes a ``u`` gate, which can be any one-qubit gate.
 
-You get an error instead of a circuit if:
+If the SDK you convert to doesn't have one of the gates, such as ``cirq.SWAP**0.5`` in Qiskit, you get an error.
 
-* the SDK you convert to doesn't have one of the gates, such as ``cirq.SWAP**0.5`` in Qiskit
-* a Cirq or Braket gate depends on the result of a measurement
-* a Cirq measurement changes its result with ``invert_mask`` or ``confusion_map``
+**Can a gate depend on a measurement?** Yes, if it runs when one measurement gives 1. Write it like this:
+
+| SDK | Run X on qubit 1 if the measurement gives 1 |
+|---|---|
+| Qiskit | ``with qc.if_test((qc.clbits[0], 1)): qc.x(1)`` |
+| PennyLane | ``qml.cond(m, qml.PauliX)(1)`` |
+| Cirq | ``cirq.X(b).with_classical_controls("m")`` |
+
+The condition doesn't make a gate cheaper to distribute. A CNOT between two devices needs the same quantum link whether or not it depends on a measurement.
+
+An HDH can't store other conditions, so importing them gives an error. Examples are "if the result is 0", if/else, and conditions on several measurements. The same goes for loops and ``switch`` in Qiskit, and for measurements that change or select their result, such as ``invert_mask`` in Cirq or ``postselect`` in PennyLane.
 
 If you use a circuit converter on an HDH that isn't of a circuit, you get an error that names the first step it can't convert.
 

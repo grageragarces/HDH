@@ -155,3 +155,48 @@ class TestConditionalOperations:
         
         assert len(c0_nodes) > 0
         assert len(c1_nodes) > 0
+
+    @pytest.mark.parametrize("name, qubits", [("cx", [0, 1]), ("swap", [1, 0]), ("ccx", [2, 0, 1])])
+    def test_conditional_gate_on_several_qubits_has_the_same_stages(self, name, qubits):
+        """A condition adds the link to the bit, and changes nothing else (#115)."""
+        bit = 3
+        conditional, plain = Circuit(), Circuit()
+        for circuit in (conditional, plain):
+            circuit.add_instruction("measure", [3], [bit])
+            circuit.add_instruction("h", [0])
+            circuit.add_instruction("h", [1])
+            circuit.add_instruction("h", [2])
+        conditional.add_instruction(name, qubits, bits=[bit], cond_flag="p")
+        plain.add_instruction(name, qubits)
+        with_bit, without_bit = conditional.build_hdh(), plain.build_hdh()
+
+        def stages(hdh):
+            return {(hdh.gate_name[e], e) for e in hdh.C
+                    if hdh.gate_name.get(e, "").startswith(f"{name}_stage")}
+
+        assert stages(with_bit) == stages(without_bit)
+        assert {gate: {with_bit.phi[e] for g, e in stages(with_bit) if g == gate}
+                for gate, _ in stages(with_bit)} == {
+            f"{name}_stage1": {"p"}, f"{name}_stage2": {"p"}, f"{name}_stage3": {"p"}}
+
+        # The bit reaches every qubit by the time the gate itself has run.
+        (stage2,) = [e for g, e in stages(with_bit) if g == f"{name}_stage2"]
+        end = max(with_bit.time_map[n] for n in stage2)
+        links = with_bit.C - without_bit.C
+        assert {with_bit.tau[e] for e in links} == {"c"}
+        assert {n for e in links for n in e if n.startswith("q")} == {f"q{q}_t{end}" for q in qubits}
+        assert all(any(n.startswith(f"c{bit}_") for n in e) for e in links)
+
+    def test_conditional_gate_runs_as_soon_as_its_bit_is_known(self):
+        circuit = Circuit()
+        for _ in range(4):
+            circuit.add_instruction("h", [2])
+        circuit.add_instruction("measure", [2], [0])
+        circuit.add_instruction("cx", [0, 1], bits=[0], cond_flag="p")
+        hdh = circuit.build_hdh()
+
+        for edge in hdh.C:
+            if hdh.tau[edge] == "c" and hdh.gate_name.get(edge) == "cx":
+                (bit,) = [n for n in edge if n.startswith("c")]
+                (qubit,) = [n for n in edge if n.startswith("q")]
+                assert hdh.time_map[qubit] == hdh.time_map[bit] + 1
