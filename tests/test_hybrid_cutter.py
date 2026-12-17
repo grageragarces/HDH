@@ -549,3 +549,54 @@ def test_from_qiskit_end_to_end_hybrid_cutter():
     assert int(round(qc_cost)) == res.remaining_ebits
     assert int(round(cc_cost)) >= len(res.cut_edges)
 
+
+def test_main_compat_numpy_cap_and_mbqc_deps():
+    import numpy as np
+
+    # 1. Compatibility with numpy integer capacity (b4d3263 on main)
+    c = Circuit()
+    c.add_instruction("cx", [0, 1])
+    c.add_instruction("cx", [2, 3])
+    c.add_instruction("rzz", [1, 2], params=[0.08])
+    res_np = hybrid_knapsack_cutter(c, k=2, cap=np.int64(2), base_cutter="metis_telegate", max_gamma_sq=100.0)
+    assert res_np.remaining_ebits == 0
+
+    proc = HamiltonProc(4, [(Dyadic(1, 2), "ZZII"), (Dyadic(1, 2), "IIZZ"), (Dyadic(1, 64), "IXXI")])
+    res_hnp = hybrid_knapsack_cutter(
+        HamiltonModel(proc), k=2, cap=np.int64(2), base_cutter="hamilton", max_gamma_sq=100.0
+    )
+    assert res_hnp.is_m_independent and res_hnp.remaining_ebits == 0
+
+    # 2. Compatibility with measurement-dependent MBQC patterns (ac69cbc on main)
+    m = MBQC()
+    for lbl in ("a0", "a1", "b0", "b1"):
+        m.add_operation("N", [], lbl)
+    m.add_operation("E", ["a0", "a1"], "a1")
+    m.add_operation("E", ["b0", "b1"], "b1")
+    m.add_operation("E", ["a0", "b0"], "b0")
+    m.add_operation("M", ["a0"], "m0")
+    m.add_operation("M", ["b0", "m0"], "m1")  # depends on earlier outcome m0
+    ok_m, kind_m = is_hybrid_cut_compatible(m)
+    assert ok_m and kind_m == "mbqc"
+    res_m = hybrid_knapsack_cutter(m, k=2, cap=2, max_gamma_sq=100.0)
+    assert res_m.remaining_ebits == 0
+    assert int(round(hdh_cut_cost(res_m.hdh, res_m.partitions)[0])) == 0
+
+
+def test_main_compat_graphix_converter():
+    # Compatibility with Graphix converter HDHs (PR #93 / #105 on main)
+    graphix = pytest.importorskip("graphix")
+    from hdh.converters import from_graphix
+
+    gc = graphix.Circuit(2)
+    gc.cnot(0, 1)
+    g_gx = from_graphix(gc.transpile().pattern)
+    ok_gx, kind_gx = is_hybrid_cut_compatible(g_gx)
+    assert ok_gx and kind_gx == "mbqc"
+    res_gx = hybrid_knapsack_cutter(g_gx, k=2, cap=2, max_gamma_sq=100.0)
+    assert res_gx.remaining_ebits <= res_gx.total_ebits
+    assert int(round(hdh_cut_cost(res_gx.hdh, res_gx.partitions)[0])) == res_gx.remaining_ebits
+    # Preserves original graphix metadata on hyperedges
+    assert any("graphix" in meta for meta in res_gx.hdh.edge_metadata.values())
+
+

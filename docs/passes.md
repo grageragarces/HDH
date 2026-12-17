@@ -374,7 +374,7 @@ Computing exact quasiprobability overhead requires knowing the unitary gate or H
 |---|---|---|---|
 | **`HamiltonModel`** | Yes (`"hamilton"`) | **$m$-independent $\Gamma^2$** | Cuts symbolic Pauli / Cat-burst blocks *above Trotterization*, so $\Gamma^2$ stays bounded uniformly for all Trotter depths $m \ge 0$. Supports `base_cutter="hamilton"`. |
 | **`Circuit`** *(and `from_qiskit`)* | Yes (`"circuit"`) | Gate & wire level | Supports 2-qubit Cliffords (`cx`, `cz`, `cy`, `ch`, `ecr`), quarter-turn controlled gates (`cs`, `csdg`, `csx`, `csxdg`), 2-ebit gates (`swap`, `iswap`, `dcx`), parameterized rotations (`rzz`, `rxx`, `ryy`, `rzx`, `crz`, `crx`, `cry`, `cp` via `hdh.gate_params`), single-qubit/reset ops, and wire splits. Rejects $>2$-qubit or opaque gates without explicit cutting metadata. |
-| **`MBQC`** | Yes (`"mbqc"`) | `E`-edge & wire level | Cuts cross-QPU `E` (`CZ`) entangling edges ($\gamma_{\mathrm{LO}}=3$, $\gamma_{\mathrm{Joint\text{-}LOCC}} = 2^{k+1}-1$ per QPU pair). |
+| **`MBQC`** *(and `from_graphix`)* | Yes (`"mbqc"`) | `E`-edge & wire level | Cuts cross-QPU `E` (`CZ`) entangling edges ($\gamma_{\mathrm{LO}}=3$, $\gamma_{\mathrm{Joint\text{-}LOCC}} = 2^{k+1}-1$ per QPU pair), including measurement-dependent patterns and `from_graphix` HDHs (preserving `graphix` edge metadata). |
 | **`QW`** | No (`ValueError`) | — | Coin (`K`) and shift (`R`) hyperedges do not carry explicit unitary coupling parameters. |
 | **`QCA`** | No (`ValueError`) | — | Multi-neighbor `update` hyperedges do not carry explicit unitary decompositions. |
 | **Custom `HDH`** | Opt-in (`"custom"`) | Custom metadata | Any model can opt in by storing `hdh.edge_metadata[edge]["cut_log_gamma_sq"]` (and optional `"cut_alpha_locc"`). |

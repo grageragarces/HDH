@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import copy
 import math
+import numbers
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
@@ -477,7 +478,7 @@ def is_hybrid_cut_compatible(model_or_hdh: Any) -> Tuple[bool, str]:
     has_circuit = False
     has_custom = False
 
-    for edge in hdh.hyperedges:
+    for edge in sorted(hdh.hyperedges, key=lambda e: sorted(e)):
         if hdh.hyperedge_types.get(edge, NodeType.QUANTUM) != NodeType.QUANTUM:
             continue
         raw_name = hdh.gate_name.get(edge, "")
@@ -552,7 +553,7 @@ def _normalise_partitions_to_nodes(hdh: HDH, partitions: List[Set[str]]) -> List
 
     lifted: List[Set[str]] = [set() for _ in range(len(partitions))]
     classical_nodes: List[str] = []
-    for nid in hdh.nodes:
+    for nid in sorted(hdh.nodes):
         if hdh.node_types.get(nid) == NodeType.QUANTUM:
             w = hdh.wire_of.get(nid)
             if w in wire_to_bin:
@@ -908,7 +909,8 @@ def hybrid_knapsack_cutter(
             raise ValueError(
                 "base_cutter='hamilton' requires a HamiltonModel instance."
             )
-        caps_list = [int(cap)] * k if isinstance(cap, int) else [int(c) for c in cap]
+        is_scalar_cap = isinstance(cap, numbers.Integral) and not isinstance(cap, bool)
+        caps_list = [int(cap)] * k if is_scalar_cap else [int(c) for c in cap]
         if hdh_or_model.partition is not None and hdh_or_model.partition.n_qpus == k:
             hdh = hdh_or_model.build_hdh()
             partitions = partition_to_hdh_sets(hdh, hdh_or_model.partition)
@@ -928,9 +930,9 @@ def hybrid_knapsack_cutter(
     elif base_cutter == "kahypar_nodebalanced":
         partitions, _ = cut_mod.kahypar_cutter_nodebalanced(hdh, k, **cutter_kwargs)
     elif base_cutter == "metis_telegate":
-        if not isinstance(cap, int):
+        if not (isinstance(cap, numbers.Integral) and not isinstance(cap, bool)):
             raise ValueError("base_cutter='metis_telegate' requires an integer cap.")
-        partitions, _, _, _ = cut_mod.metis_telegate(hdh, k, cap)
+        partitions, _, _, _ = cut_mod.metis_telegate(hdh, k, int(cap))
     else:
         raise ValueError(
             f"Unknown base_cutter={base_cutter!r}; expected 'compute_cut', "
