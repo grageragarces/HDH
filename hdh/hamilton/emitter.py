@@ -247,6 +247,26 @@ def _emit_cat_entangler_close(
         stats["measurements"] += 1
 
 
+def _cat_burst_anchor(
+    terms: Sequence[Tuple[Dyadic, PauliString]], part: Partition
+) -> Tuple[List[int], int]:
+    """Find the side that all terms of a Cat-burst share.
+
+    Returns the qubits on that side, and the QPU on the other side.
+    """
+    qpus = part.spanned_qpus(terms[0][1])
+    if len(qpus) != 2 or any(part.spanned_qpus(p) != qpus for _, p in terms):
+        raise ValueError("The terms of a Cat-burst must all span the same two QPUs")
+    for anchor, remote in (qpus, qpus[::-1]):
+        sides = {
+            tuple((q, p.paulis[q]) for q in p.support() if part.assignment[q] == anchor)
+            for _, p in terms
+        }
+        if len(sides) == 1:
+            return [q for q, _ in sides.pop()], remote
+    raise ValueError("The terms of a Cat-burst must be identical on one of the two QPUs")
+
+
 def _emit_cat_burst_block(
     qc: QuantumCircuit,
     data_reg: QuantumRegister,
@@ -274,32 +294,10 @@ def _emit_cat_burst_block(
          - Uncompute the QPU `qb` parity and basis rotations!
       4. Close the Cat-entangler (0 extra ebits) and uncompute the anchor parity on QPU `qa`!
     """
-    # Find the shared anchor QPU side across all terms in the block
-    first_p = block.terms[0][1]
-    qpus = part.spanned_qpus(first_p)
-    assert len(qpus) == 2, f"Cat-burst expects 2 QPUs, got {qpus}"
-    if any(part.spanned_qpus(p) != qpus for _, p in block.terms):
-        raise ValueError("The terms of a Cat-burst must all span the same two QPUs")
-    q0, q1 = qpus[0], qpus[1]
-
-    def side_sig(p: PauliString, qpu_id: int) -> Tuple[Tuple[int, str], ...]:
-        return tuple(
-            (q, p.paulis[q]) for q in p.support() if part.assignment[q] == qpu_id
-        )
-
-    sig0_set = {side_sig(p, q0) for _, p in block.terms}
-    sig1_set = {side_sig(p, q1) for _, p in block.terms}
-    if len(sig0_set) == 1:
-        anchor_qpu, remote_qpu = q0, q1
-        anchor_sig = next(iter(sig0_set))
-    elif len(sig1_set) == 1:
-        anchor_qpu, remote_qpu = q1, q0
-        anchor_sig = next(iter(sig1_set))
-    else:
-        raise ValueError(f"Cat-burst does not share a common anchor side: {sig0_set}, {sig1_set}")
+    anchor_qs, remote_qpu = _cat_burst_anchor(block.terms, part)
+    anchor_sig = [(q, block.terms[0][1].paulis[q]) for q in anchor_qs]
 
     # 1. Local anchor basis change & parity accumulation onto root_a (last qubit of anchor_sig)
-    anchor_qs = [q for q, _ in anchor_sig]
     for q, ch in anchor_sig:
         stats["local_1q"] += _apply_basis_to_z(qc, data_reg[q], ch)
     for i in range(len(anchor_qs) - 1):
@@ -318,7 +316,7 @@ def _emit_cat_burst_block(
     for c, p in reversed(block.terms):
         if c.is_zero():
             continue
-        rem_sig = side_sig(p, remote_qpu)
+        rem_sig = [(q, p.paulis[q]) for q in p.support() if part.assignment[q] == remote_qpu]
         rem_qs = [q for q, _ in rem_sig]
         for q, ch in rem_sig:
             stats["local_1q"] += _apply_basis_to_z(qc, data_reg[q], ch)

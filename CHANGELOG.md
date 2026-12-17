@@ -17,6 +17,12 @@
   was left out. Plans, their Bell-pair counts and circuits for two QPUs were
   correct. If you generated circuits for three or more QPUs with 1.1.0 or 1.2.0,
   generate them again.
+- `hdh.hamilton.emit_mbqc_trotter_step` now gives a complete pattern. Before, it had
+  the right number of links between QPUs but could not be run: measurement angles
+  were missing, `level` was ignored, X and Y were treated as Z, and blocks were in
+  reverse order. `commands` on the result holds the full pattern, `simulate()` runs
+  it and `verify_emitted_mbqc_trotter_step` compares it with the exact result.
+  Patterns now use more qubits and measurements within each QPU.
 - The partitioners (`compute_cut`, `kahypar_cutter`, `kahypar_cutter_nodebalanced`
   and `metis_telegate`) give the same partition every time for the same input.
   Ties used to depend on Python's hash seed, so a result could change between

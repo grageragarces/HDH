@@ -42,6 +42,12 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.hamilton.mbqc_emitter.emit_mbqc_trotter_step
 
+::: hdh.hamilton.mbqc_emitter.EmittedMBQCPattern
+
+::: hdh.hamilton.mbqc_emitter.MBQCCommand
+
+::: hdh.hamilton.mbqc_emitter.verify_emitted_mbqc_trotter_step
+
 ::: hdh.hamilton.rus.evaluate_plan_rus_vs_cat_vs_hybrid
 
 ::: hdh.hamilton.dynamic_migration.optimize_dynamic_teledata_telegate

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import replace
 
 import numpy as np
@@ -37,6 +38,7 @@ from hdh.hamilton import (
     statevector_error_up_to_phase,
     trotter_o1_statevector,
     trotter_o2_statevector,
+    verify_emitted_mbqc_trotter_step,
     verify_emitted_trotter_step_unitary,
     verify_mbqc_cat_burst_statevector,
 )
@@ -91,6 +93,8 @@ class TestQiskitDistributedEmitter:
             ([(-0.15, "XXX"), (0.2, "ZZX")], (0, 1, 2)),
             ([(-0.15, "ZZX"), (-0.05, "ZXZ")], (0, 1, 2)),
             ([(0.06, "XIYZ"), (0.04, "XIZX"), (0.03, "YIZZ")], (0, 1, 1, 2)),
+            # Keeps a term on all three QPUs after diagonalizing.
+            ([(-0.05, "ZXY"), (0.1, "ZZX"), (0.06, "ZYZ")], (0, 1, 2)),
         ],
     )
     def test_clique_terms_sharing_an_anchor_across_different_qpu_pairs(self, terms, assignment):
@@ -199,6 +203,86 @@ class TestNativeMBQCEmitter:
             # Live hdh.passes.cut.cost must match cross_qpu_cz_edges exactly
             q_cut, _ = hdh_cut_cost(g, mbqc_wire_partitions_for_hdh(g, em, 3))
             assert em.cross_qpu_cz_edges == q_cut == expected_cz
+
+
+    @pytest.mark.parametrize("level", [0, 2])
+    @pytest.mark.parametrize(
+        "terms,assignment,kinds",
+        [
+            ([("XYZ", 0.1), ("YIZ", -0.07), ("IYI", 0.2)], (0, 0, 0), {"local"}),
+            ([("XYZ", 0.1), ("XYX", 0.07), ("XYY", 0.2)], (0, 0, 1), {"cat_burst"}),
+            ([("XX", 0.1), ("YY", -0.07)], (0, 1), {"bell_merged"}),
+            ([("XX", 0.1), ("YY", -0.07), ("ZZ", 0.2)], (0, 1), {"bell_merged"}),
+            ([("XYZY", 0.1)], (0, 1, 2, 2), {"multi_qpu"}),
+            ([("XXX", -0.15), ("ZZX", 0.2)], (0, 1, 2), {"symplectic_clique"}),
+            ([("XIYZ", 0.06), ("XIZX", 0.04), ("YIZZ", 0.03)], (0, 1, 1, 2), {"symplectic_clique"}),
+            ([("ZXY", -0.05), ("ZZX", 0.1), ("ZYZ", 0.06)], (0, 1, 2), {"symplectic_clique"}),
+            ([("XII", 0.12), ("IXI", 0.15), ("ZZI", 0.2), ("YIY", 0.03), ("XYZ", 0.06)], (0, 1, 2),
+             {"local", "cat_burst", "multi_qpu"}),
+        ],
+    )
+    def test_pattern_runs_and_matches_the_exact_step(self, terms, assignment, kinds, level):
+        plan = compile_hamilton_dqc(
+            HamiltonProc.from_pauli_list(terms),
+            capacities=tuple(assignment.count(q) for q in sorted(set(assignment))),
+            partition=Partition(assignment),
+            optimize_bch=False,
+        )
+        assert {b.kind for b in plan.blocks} == kinds
+        v = verify_emitted_mbqc_trotter_step(plan, level=level)
+        assert v["state_l2_error"] < 1e-12
+        assert v["cross_qpu_cz_edges"] == v["predicted_cat_ebits"]
+
+        pattern = emit_mbqc_trotter_step(plan, level=level)
+        graph = pattern.mbqc.build_hdh()
+        bins = mbqc_wire_partitions_for_hdh(graph, pattern, plan.partition.n_qpus)
+        assert hdh_cut_cost(graph, bins)[0] == plan.cat_ebits_per_step
+
+    def test_every_measurement_outcome_gives_the_same_state(self):
+        plan = compile_hamilton_dqc(
+            HamiltonProc.from_pauli_list([("YX", 0.11), ("ZI", 0.2)]),
+            capacities=(1, 1),
+            partition=Partition((0, 1)),
+            optimize_bch=False,
+        )
+        pattern = emit_mbqc_trotter_step(plan)
+        psi = np.array([0.5, 0.1 + 0.4j, -0.3j, 0.2 - 0.6j])
+        psi /= np.linalg.norm(psi)
+        expected = plan.scheduled_proc.trotter_step_unitary(0) @ psi
+        assert pattern.measurements == 9
+        for branch in itertools.product((0, 1), repeat=pattern.measurements):
+            outcomes, p_ones = iter(branch), []
+            out = pattern._run(psi, lambda p_one: p_ones.append(p_one) or next(outcomes))
+            assert np.allclose(p_ones, 0.5)  # the outcomes say nothing about the state
+            assert abs(np.vdot(expected, out)) == pytest.approx(1, abs=1e-12)
+
+    def test_commands_and_model_describe_the_same_pattern(self):
+        plan = compile_hamilton_dqc(
+            HamiltonProc.from_pauli_list([("XXX", -0.15), ("ZZX", 0.2), ("IYI", 0.1)]),
+            capacities=(1, 1, 1),
+            partition=Partition((0, 1, 2)),
+        )
+        pattern = emit_mbqc_trotter_step(plan)
+        model = pattern.mbqc.pattern
+        assert model[:3] == [("N", [], w) for w in pattern.input_wires]
+        assert len(model) == 3 + len(pattern.commands)
+        for (kind, reads, makes), command in zip(model[3:], pattern.commands):
+            assert kind == command.kind
+            assert (reads, makes) == {
+                "N": ([], command.wires[0]),
+                "E": (list(command.wires), command.wires[-1]),
+                "M": (list(command.wires), command.outcome),
+                "C": ([command.outcome], f"corr_{command.outcome}"),
+            }[kind]
+
+    def test_simulate_arguments(self):
+        plan = compile_hamilton_dqc(
+            HamiltonProc.from_pauli_list([("XX", 0.1)]), capacities=(1, 1)
+        )
+        pattern = emit_mbqc_trotter_step(plan)
+        assert np.array_equal(pattern.simulate(seed=3), pattern.simulate([1, 0, 0, 0], seed=3))
+        with pytest.raises(ValueError, match="4 amplitudes"):
+            pattern.simulate([1, 0])
 
 
 class TestCertifiedAdaptiveRUS:

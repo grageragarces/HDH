@@ -256,11 +256,11 @@ Lifting compilation above Trotterization via `hdh.models.hamilton.HamiltonModel`
 - **Symbolic certification (Theorem 32):** Every rewrite, block compression, and schedule reordering is verified equivalent to the input Hamiltonian in $O(L)$ stabilizer-tableau time (up to 64 qubits / 8 QPUs in ~322 ms) without ever constructing $2^N \times 2^N$ matrices.
 - **Accuracy-to-ebit optimization ($E_{\mathrm{tot}}(\varepsilon)$):** Matrix-free 1st- and 2nd-order Coherent $X$-Mask Fréchet BCH scheduling ($r = 0.991\text{–}0.999$) paired with automatic symbolic multi-rate local sub-stepping ($\Delta^*$) reduces Trotter error at **zero extra Bell pairs**.
 - **Exact hybrid quantum + classical allocation:** An exact $O(R \cdot E_{\mathrm{tot}})$ 0-1 Knapsack solver mixes Cat-entangler TeleGates (`EdgeRole.TELEGATE`) on strong cross-cut blocks with $m$-independent $q$-party local-operations (LO) Pauli cutting (`Realisation.PREDICTED`) on weak blocks — natively understood by `hdh.passes.cut.cost`.
-- **Multi-backend verified lowering:** Emits executable **Qiskit / OpenQASM 3** distributed circuits (verified to $< 6\times 10^{-14}$ L2 error), native **`hdh.models.mbqc.MBQC`** graph-state patterns (1 cross-QPU `CZ` edge per Cat-burst, 16-branch proof $9.5\times 10^{-17}$), and certified **$\Pi_k^{\mathrm{meas}}$ Adaptive RUS** schedules.
+- **Multi-backend verified lowering:** Emits executable **Qiskit / OpenQASM 3** distributed circuits (verified to $< 6\times 10^{-14}$ L2 error), native **`hdh.models.mbqc.MBQC`** measurement patterns (1 cross-QPU `CZ` edge per Bell pair in the plan; `verify_emitted_mbqc_trotter_step` runs a pattern and compares it with the exact Trotter step), and certified **$\Pi_k^{\mathrm{meas}}$ Adaptive RUS** schedules.
 
 ![Certified Hybrid Hamiltonian Compilation Pipeline inside HDH](img/hamilton/fig0_architecture_pipeline.svg)
 
-> **Scope of the hybrid lowering:** with an `allocation`, `emit_distributed_trotter_step` and `emit_mbqc_trotter_step` omit the cut blocks, and the exactness checks above apply to the pure-entanglement circuits. `emit_cut_circuits` emits the sampled quasiprobability circuits for Qiskit. It implements strictly-LO cutting (`cutting_mode="lo"`), with $\gamma_q(\theta) = 1 + 2^{q-1}|\sin 2\theta|$ per rotation. The joint LOCC modes are costed but not emitted. An allocation from a joint mode still runs, at the LO overhead.
+> **Scope of the hybrid lowering:** with an `allocation`, `emit_distributed_trotter_step` and `emit_mbqc_trotter_step` omit the cut blocks, and the exactness checks above apply to the pure-entanglement circuits and patterns. `emit_cut_circuits` emits the sampled quasiprobability circuits for Qiskit. It implements strictly-LO cutting (`cutting_mode="lo"`), with $\gamma_q(\theta) = 1 + 2^{q-1}|\sin 2\theta|$ per rotation. The joint LOCC modes are costed but not emitted. An allocation from a joint mode still runs, at the LO overhead.
 
 ### Compiler Options and Other Backends
 
@@ -274,6 +274,7 @@ from hdh.hamilton import (
     evaluate_noisy_rus_crossover,
     evaluate_plan_rus_vs_cat_vs_hybrid,
     mbqc_wire_partitions_for_hdh,
+    verify_emitted_mbqc_trotter_step,
     verify_emitted_trotter_step_unitary,
 )
 from hdh.passes.cut import cost
@@ -301,11 +302,15 @@ assert em_qiskit.bell_pairs_consumed == alloc.remaining_cat_ebits
 # Unitary exactness of the pure-entanglement circuit, with ancillas disentangled
 assert verify_emitted_trotter_step_unitary(plan, level=2)["state_l2_error"] < 1e-12
 
-# B. Native hdh.models.mbqc.MBQC phase-gadget graph state (strictly 1 cross-QPU CZ per Cat-burst)
-em_mbqc = emit_mbqc_trotter_step(plan, allocation=alloc)
+# B. Measurement-based (MBQC) pattern: 1 cross-QPU CZ per Bell pair; cut blocks omitted
+em_mbqc = emit_mbqc_trotter_step(plan, level=2, allocation=alloc)
 mbqc_hdh = em_mbqc.mbqc.build_hdh()
 q_cz, _ = cost(mbqc_hdh, mbqc_wire_partitions_for_hdh(mbqc_hdh, em_mbqc, plan.partition.n_qpus))
 assert q_cz == em_mbqc.cross_qpu_cz_edges == alloc.remaining_cat_ebits
+
+# em_mbqc.commands is the full pattern, with angles and corrections; simulate() runs it
+final_state = em_mbqc.simulate(seed=0)
+assert verify_emitted_mbqc_trotter_step(plan, level=2)["state_l2_error"] < 1e-12
 
 # C. Certified Pi_k^meas Adaptive RUS vs. Fixed-Cat scaling & noisy-link hardware crossover
 rus_sweep = evaluate_plan_rus_vs_cat_vs_hybrid(plan, levels=(0, 2, 4, 6, 8), max_gamma_sq=100.0)

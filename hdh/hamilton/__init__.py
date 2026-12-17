@@ -80,8 +80,10 @@ from .emitter import (
 from .cut_circuits import CutCircuits, emit_cut_circuits
 from .mbqc_emitter import (
     EmittedMBQCPattern,
+    MBQCCommand,
     emit_mbqc_trotter_step,
     mbqc_wire_partitions_for_hdh,
+    verify_emitted_mbqc_trotter_step,
     verify_mbqc_cat_burst_statevector,
 )
 from .rus import (
@@ -207,8 +209,10 @@ __all__ = [
     "emit_cut_circuits",
     "verify_emitted_trotter_step_unitary",
     "EmittedMBQCPattern",
+    "MBQCCommand",
     "emit_mbqc_trotter_step",
     "mbqc_wire_partitions_for_hdh",
+    "verify_emitted_mbqc_trotter_step",
     "verify_mbqc_cat_burst_statevector",
     "binary_entropy",
     "rus_expected_ebits_single_rotation",
