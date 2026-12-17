@@ -189,8 +189,8 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
 
     has_cutting = len(cut_rows) > 0
     if has_cutting:
-        fig = plt.figure(figsize=(14.5, 8.2))
-        gs = fig.add_gridspec(2, 2, height_ratios=[1.35, 1.0], width_ratios=[1.35, 1.0], hspace=0.42, wspace=0.28)
+        fig = plt.figure(figsize=(14.8, 9.0))
+        gs = fig.add_gridspec(2, 2, height_ratios=[1.38, 1.0], width_ratios=[1.35, 1.0], hspace=0.42, wspace=0.28)
         ax_ebit = fig.add_subplot(gs[:, 0])
         ax_pareto = fig.add_subplot(gs[0, 1])
         ax_cut = fig.add_subplot(gs[1, 1])
@@ -282,22 +282,28 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
         "dagp_acyclic": "dagP (acyclic)",
         "mldhgp_acyclic": "mlDHGP (directed)",
         "qdice_pymetis": "Q-DICE (routing)",
+        "scotch_gmap": "SCOTCH gmap",
+        "freight_streaming": "FREIGHT",
+        "kahip_kaffpa": "KaHIP KaFFPa",
     }
     # Deterministic per-backend label offsets (dx, dy, ha) to prevent collisions
     custom_offsets = {
         "pymetis": (0, 12, "center"),
-        "kaminpar": (-6, 18, "right"),
-        "mtkahypar": (10, -24, "left"),
-        "hdh_kahypar": (8, 36, "left"),
-        "hdh_compute_cut": (14, 20, "left"),
-        "disqco_fgp_roee": (18, 4, "left"),
-        "autocomm_pymetis": (8, -14, "left"),
+        "kaminpar": (-8, 16, "right"),
+        "mtkahypar": (-14, -18, "right"),
+        "hdh_kahypar": (10, 34, "left"),
+        "hdh_compute_cut": (14, 18, "left"),
+        "disqco_fgp_roee": (12, -20, "left"),
+        "autocomm_pymetis": (10, -10, "left"),
         "autocomm_sequential": (8, -4, "left"),
-        "pytket_dqc_annealing": (-8, -14, "right"),
-        "exact_ilp": (-10, 12, "right"),
+        "pytket_dqc_annealing": (-8, -18, "right"),
+        "exact_ilp": (-10, 14, "right"),
         "disqco_mlfm": (-8, 12, "right"),
         "qdice_pymetis": (-10, 10, "right"),
         "mldhgp_acyclic": (10, 12, "left"),
+        "scotch_gmap": (16, 4, "left"),
+        "freight_streaming": (-8, -18, "right"),
+        "kahip_kaffpa": (10, 14, "left"),
     }
     for r, rt_ms, eb in zip(feas_ent, rt_all, eb_all):
         short = short_names.get(r["backend"], r["display_name"])

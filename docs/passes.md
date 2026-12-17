@@ -259,10 +259,13 @@ Every backend below operates directly on `HDH` (via `hdh.wire_of` or HDH's causa
 * **Mt-KaHyPar** (`mtkahypar`, [GitHub](https://github.com/kahypar/mt-kahypar)) — Multithreaded multilevel hypergraph partitioner succeeding KaHyPar, supporting exact individual block weights (heterogeneous QPU capacities) and optional static mapping onto a target QPU network graph via `create_target_graph`. Reference: Schlag et al., *High-Quality Hypergraph Partitioning*, ACM JEA 27 (2023), [doi:10.1145/3529090](https://doi.org/10.1145/3529090).
 * **PyMetis** (`pymetis`, [GitHub](https://github.com/inducer/pymetis)) — Maintained Python bindings bundling METIS directly (no external system `libmetis` required). Partitions HDH's weighted qubit interaction graph using recursive/k-way multilevel partitioning with optional heterogeneous target partition weights (`tpwgts`). Reference: Karypis & Kumar, *A Fast and High Quality Multilevel Scheme for Partitioning Irregular Graphs*, SIAM J. Sci. Comput. 20(1) (1998), [doi:10.1137/S1064827595287997](https://doi.org/10.1137/S1064827595287997).
 * **KaMinPar** (`kaminpar`, [GitHub](https://github.com/KaHIP/KaMinPar)) — Parallel deep multilevel graph partitioner operating on HDH's weighted qubit interaction graph with exact per-block maximum weights. Reference: Gottesbüren et al., *Deep Multilevel Graph Partitioning*, ESA 2021, [arXiv:2105.02022](https://arxiv.org/abs/2105.02022).
+* **KaHIP `KaFFPa`** (`kahip_kaffpa`, [GitHub](https://github.com/KaHIP/KaHIP), MIT) — Karlsruhe High Quality Partitioning multilevel graph partitioner (`STRONG` configuration) over HDH's weighted qubit interaction graph with uniform block balance. Reference: Sanders & Schulz, *Think Locally, Act Globally: Highly Balanced Graph Partitioning*, SEA 2013, [doi:10.1007/978-3-642-38527-8_16](https://doi.org/10.1007/978-3-642-38527-8_16).
+* **SCOTCH `gmap`** (`scotch_gmap`, [Inria GitLab](https://gitlab.inria.fr/scotch/scotch), CeCILL-C isolated CLI) — Dual-recursive-bipartitioning static mapper that maps HDH's weighted qubit interaction graph natively onto **heterogeneous QPU capacities** (`cmpltw`) and arbitrary **pairwise QPU distance topologies** (`deco 0`), exported via `export_scotch_graph` and `export_scotch_arch`. Reference: Pellegrini, *SCOTCH and LIBSCOTCH 7.0 User's Guide*, Inria Bordeaux (2023); Pellegrini & Roman, *Scotch: A Software Package for Static Mapping by Dual Recursive Bipartitioning of Process and Architecture Graphs*, HPCN 1996, [doi:10.1007/3-540-61142-8_588](https://doi.org/10.1007/3-540-61142-8_588).
+* **FREIGHT** (`freight_streaming`, [GitHub](https://github.com/KaHIP/FREIGHT), MIT isolated CLI) — Fast multi-pass streaming hypergraph partitioner optimizing connectivity (`km1`) over HDH's node-centric netlist (`export_freight_netl`) with uniform balance constraints. Reference: Faraj, Schlag, & Schulz, *FREIGHT: Fast Streaming Hypergraph Partitioning*, SEA 2023, [doi:10.4230/LIPIcs.SEA.2023.15](https://doi.org/10.4230/LIPIcs.SEA.2023.15).
 * **Exact Static Qubit ILP** (`exact_ilp`, [SciPy / HiGHS](https://highs.dev/)) — License-free mixed-integer linear program (MILP) formulated directly over HDH's qubit-level hypergraph with exact hard per-QPU capacity constraints and symmetry breaking. Provides a proven optimal static-placement reference on small-to-medium workloads. Reference: Huangfu & Hall, *Parallelizing the dual revised simplex method*, Math. Prog. Comp. 10 (2018), [doi:10.1007/s12532-017-0130-5](https://doi.org/10.1007/s12532-017-0130-5).
 * **dagP** (`dagp_acyclic`, [GitHub](https://github.com/GT-TDAlab/dagP), LGPL-3.0 isolated CLI) — Multilevel **acyclic DAG partitioner** (`rMLGP`) applied directly to HDH's causal node-level DAG (exported via `export_hdh_dag_dot`). Guarantees an acyclic quotient graph across partitions (preventing cyclic inter-QPU causal loops), while balancing DAG node counts rather than unique logical qubits — illustrating why HDH's logical-qubit capacity accounting is essential even for directed/acyclic partitioners. Reference: Herrmann, Özkaya, Uçar, Kaya, & Çatalyürek, *Multilevel Algorithms for Acyclic Partitioning of Directed Acyclic Graphs*, SIAM J. Sci. Comput. 41(4), A2117–A2145 (2019), [doi:10.1137/18M1176865](https://doi.org/10.1137/18M1176865).
 * **mlDHGP** (`mldhgp_acyclic`, [GitHub `DHGP` branch](https://github.com/DanielSeemaier/kahypar/tree/DHGP), GPLv3 external CLI) — Multilevel **directed acyclic hypergraph partitioner** extending KaHyPar with multi-head/multi-tail directed hyperedges (exported natively from HDH via `export_hdh_dhgr`), `acyclic_topord` initial partitioning, and acyclic 2-way/k-way FM refinement. Like `dagP`, it balances node counts rather than unique logical qubits, and is invoked strictly as an external CLI outside MIT-licensed `hdh`. Reference: Popp, Schlag, Schulz, & Seemaier, *Multilevel Acyclic Hypergraph Partitioning*, ALENEX 2021, [arXiv:2002.02962](https://arxiv.org/abs/2002.02962).
-* **hMETIS** (`hmetis_cli`, [UMN Karypis Lab](http://glaros.dtc.umn.edu/gkhome/metis/hmetis/overview)) — Optional subprocess wrapper around a user-supplied non-commercial `shmetis`/`hmetis` binary (`HDH_HMETIS_BIN`) using HDH's standard `.hgr` exporter (`export_hgr`). Never bundled in `hdh`. Reference: Karypis et al., *Multilevel Hypergraph Partitioning: Application in VLSI Domain*, DAC 1997.
+* **hMETIS & PaToH** (`hmetis_cli`, `patoh_cli`, [UMN Karypis Lab](http://glaros.dtc.umn.edu/gkhome/metis/hmetis/overview)) — Optional subprocess wrappers around user-supplied non-commercial `shmetis`/`hmetis` (`HDH_HMETIS_BIN`) and `patoh` (`HDH_PATOH_BIN`) binaries using HDH's `.hgr` (`export_hgr`) and `.patoh` (`export_patoh`) exporters. Never bundled in `hdh`. References: Karypis et al., *Multilevel Hypergraph Partitioning: Application in VLSI Domain*, DAC 1997; Çatalyürek & Aykanat, *Hypergraph-Partitioning-Based Decomposition for Parallel Sparse-Matrix Vector Multiplication*, IEEE TPDS 10(7) (1999), [doi:10.1109/71.780863](https://doi.org/10.1109/71.780863).
 
 #### 2. External Entanglement-Based DQC Compilers (Circuit-Only)
 
@@ -295,24 +298,25 @@ To demonstrate all integrated internal and external cutters working side-by-side
 | Cutter | Category | Runs on HDH | Cost Metric | Feasible (`caps=[5,4,4,3]`) | Runtime |
 |---|---|---|---|---|---|
 | **HDH `compute_cut` (greedy)** | Internal HDH | Yes | **33 e-bits** | Yes (ovf=0) | **5.3 ms** |
-| **HDH `kahypar_cutter`** | Internal HDH | Yes | **33 e-bits** | Yes (ovf=0) | **6.0 ms** |
-| **Mt-KaHyPar / PyMetis / KaMinPar** | HDH-native external | Yes | **33 e-bits** | Yes (ovf=0) | **0.2–14.3 ms** |
-| **Exact ILP (HiGHS, static qubit)** | HDH-native external | Yes | **33 e-bits** (proven static opt.) | Yes (ovf=0) | 1193 ms |
-| AutoComm (`PyMetis` init + burst agg.) | External DQC (isolated) | No (circuit) | 25 e-bits (burst-aggregated) | Yes (ovf=0) | 1.2 ms |
-| Quantinuum `pytket-dqc` (Annealing) | External DQC (isolated) | No (circuit) | 29 e-bits | Yes (ovf=0) | 841 ms |
-| DISQCO `FGP-rOEE` | External DQC (isolated) | No (circuit) | 30 e-bits | Yes (ovf=0) | 9.4 ms |
-| DISQCO `MLFM` (temporal hypergraph) | External DQC (isolated) | No (circuit) | 39 e-bits | Yes (ovf=0) | 2675 ms |
-| MSRG `Q-DICE` (`PyMetis` + routing) | External DQC (isolated) | No (circuit) | 57 physical nonlocal 2Q gates | Yes (ovf=0) | 38.8 ms |
-| AutoComm (`sequential` init) | External DQC (isolated) | No (circuit) | 74 e-bits | Yes (ovf=0) | 1.4 ms |
-| HDH `kahypar_cutter_nodebalanced` | Internal HDH | Yes | 10 e-bits | **No** (ovf=11) | 37.9 ms |
-| `dagP` (acyclic DAG) | HDH-native external (CLI) | Yes | 19 e-bits | **No** (ovf=19) | 7.7 ms |
-| `mlDHGP` (directed hypergraph) | HDH-native external (CLI) | Yes | 112 e-bits | **No** (ovf=42) | 10.0 ms |
-| HDH `metis_telegate` | Internal HDH | Yes | 33 e-bits | **No** (ovf=1) | 1.6 ms |
-| Qevedo `HQA` / `FGP-rOEE` | External DQC | No (circuit) | 11 / 13 e-bits | **No** (ovf=4) | 28–76 ms |
-| memQ DQC (`hypergraph` / `interaction`) | External DQC (isolated) | No (circuit) | 22–36 e-bits | **No** (uniform cap only) | 391–412 ms |
-| PennyLane `qml.qcut` | Circuit cutting | No (circuit) | $\Gamma^2 = 2.81 \times 10^{14}$ (12 wire cuts) | Yes | 308 ms |
-| FiQCI `QCut` | Circuit cutting | No (circuit) | $\Gamma^2 = 5.88 \times 10^{21}$ (21 gate cuts) | Yes | 481 ms |
-| Qdislib / Qiskit Addon Cutting | Circuit cutting | No (circuit) | $\Gamma^2 = 3.09 \times 10^{31}$ (33 gate cuts) | Yes | 481–1319 ms |
+| **HDH `kahypar_cutter`** | Internal HDH | Yes | **33 e-bits** | Yes (ovf=0) | **7.0 ms** |
+| **Mt-KaHyPar / PyMetis / KaMinPar / SCOTCH** | HDH-native external | Yes | **33 e-bits** | Yes (ovf=0) | **0.2–21.6 ms** |
+| **Exact ILP (HiGHS, static qubit)** | HDH-native external | Yes | **33 e-bits** (proven static opt.) | Yes (ovf=0) | 1192 ms |
+| AutoComm (`PyMetis` init + burst agg.) | External DQC (isolated) | No (circuit) | 25 e-bits (burst-aggregated) | Yes (ovf=0) | 1.1 ms |
+| DISQCO `FGP-rOEE` | External DQC (isolated) | No (circuit) | 30 e-bits | Yes (ovf=0) | 9.3 ms |
+| Quantinuum `pytket-dqc` (Annealing) | External DQC (isolated) | No (circuit) | 33 e-bits | Yes (ovf=0) | 811 ms |
+| DISQCO `MLFM` (temporal hypergraph) | External DQC (isolated) | No (circuit) | 39 e-bits | Yes (ovf=0) | 2530 ms |
+| MSRG `Q-DICE` (`PyMetis` + routing) | External DQC (isolated) | No (circuit) | 57 physical nonlocal 2Q gates | Yes (ovf=0) | 37.9 ms |
+| AutoComm (`sequential` init) | External DQC (isolated) | No (circuit) | 74 e-bits | Yes (ovf=0) | 1.3 ms |
+| HDH `kahypar_cutter_nodebalanced` | Internal HDH | Yes | 10 e-bits | **No** (ovf=11) | 37.7 ms |
+| `dagP` (acyclic DAG) | HDH-native external (CLI) | Yes | 19 e-bits | **No** (ovf=19) | 7.8 ms |
+| `mlDHGP` (directed hypergraph) | HDH-native external (CLI) | Yes | 112 e-bits | **No** (ovf=42) | 18.0 ms |
+| HDH `metis_telegate` / KaHIP `KaFFPa` | HDH-native | Yes | 33 e-bits | **No** (ovf=1) | 1.4–1.5 ms |
+| `FREIGHT` (streaming hypergraph) | HDH-native external (CLI) | Yes | 62 e-bits | **No** (ovf=1) | 7.1 ms |
+| Qevedo `HQA` / `FGP-rOEE` | External DQC | No (circuit) | 11 / 13 e-bits | **No** (ovf=4) | 27–81 ms |
+| memQ DQC (`hypergraph` / `interaction`) | External DQC (isolated) | No (circuit) | 22–36 e-bits | **No** (uniform cap only) | 366–402 ms |
+| PennyLane `qml.qcut` | Circuit cutting | No (circuit) | $\Gamma^2 = 2.81 \times 10^{14}$ (12 wire cuts) | Yes | 309 ms |
+| FiQCI `QCut` | Circuit cutting | No (circuit) | $\Gamma^2 = 5.88 \times 10^{21}$ (21 gate cuts) | Yes | 433 ms |
+| Qdislib / Qiskit Addon Cutting | Circuit cutting | No (circuit) | $\Gamma^2 = 3.09 \times 10^{31}$ (33 gate cuts) | Yes | 522–1344 ms |
 
 **Key takeaways from this comparison:**
 

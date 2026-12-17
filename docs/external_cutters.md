@@ -8,7 +8,7 @@ HDH includes a unified comparison framework (`hdh.passes.external`) and isolated
 
 > **Important:** External DQC compilers and circuit-cutting libraries (**DISQCO**, **AutoComm**, **pytket-dqc**, **memQ DQC**, **Qevedo HQA/FGP-rOEE**, **Qiskit Addon Cutting**, **FiQCI QCut**, **Qdislib**, and **PennyLane `qml.qcut`**) **do not operate on `HDH` directed hypergraphs**.
 
-- **HDH-Native Cutters (`ran_on_hdh=True`):** HDH's built-in cutters (`compute_cut`, `kahypar_cutter`, `kahypar_cutter_nodebalanced`, `metis_telegate`) and the native hypergraph/graph/ILP adapters (`mtkahypar`, `pymetis`, `kaminpar`, `exact_ilp`, `hmetis_cli`) operate directly on `HDH` via `hdh.wire_of`. They work across **all** HDH computation models (`Circuit`, `MBQC`, `QW`, `QCA`, `HamiltonModel`).
+- **HDH-Native Cutters (`ran_on_hdh=True`):** HDH's built-in cutters (`compute_cut`, `kahypar_cutter`, `kahypar_cutter_nodebalanced`, `metis_telegate`) and the native hypergraph/graph/DAG/ILP adapters (`mtkahypar`, `pymetis`, `kaminpar`, `kahip_kaffpa`, `scotch_gmap`, `freight_streaming`, `exact_ilp`, `dagp_acyclic`, `mldhgp_acyclic`, `hmetis_cli`, `patoh_cli`) operate directly on `HDH` via `hdh.wire_of` or HDH's causal hypergraph. They work across **all** HDH computation models (`Circuit`, `MBQC`, `QW`, `QCA`, `HamiltonModel`).
 - **External Circuit-Only Cutters (`ran_on_hdh=False`):** External DQC and circuit-cutting frameworks operate strictly on a **translated quantum circuit** (Qiskit `QuantumCircuit`, OpenQASM 2/3, `pytket.Circuit`, or PennyLane tape), often inside a **separate isolated Python environment** (`isolated_env=True`). They are guarded by `ensure_circuit_hdh()` and raise `ValueError` if passed an `MBQC`, `QW`, `QCA`, or `HamiltonModel` HDH.
 
 This separation ensures fair, apples-to-apples comparisons on circuit workloads without distorting HDH's model-agnostic IR or polluting `pip install hdh` with conflicting SDK pins.
@@ -26,10 +26,14 @@ This separation ensures fair, apples-to-apples comparisons on circuit workloads 
 | `mtkahypar` | Mt-KaHyPar | HDH Native | Yes | Tier 1 (`mtkahypar`) | Yes | Yes | Multithreaded hypergraph partitioning + target-graph mapping |
 | `pymetis` | PyMetis | HDH Native | Yes | Tier 1 (`pymetis`) | Yes | No | Bundled METIS (no external `libmetis` needed) |
 | `kaminpar` | KaMinPar | HDH Native | Yes | Tier 1 (`kaminpar`) | Yes | No | Parallel deep multilevel graph partitioner with exact max block weights |
+| `kahip_kaffpa` | KaHIP `KaFFPa` (MIT) | HDH Native | Yes | Tier 1 (`kahip`) | No | No | Karlsruhe High Quality Partitioning (`STRONG` mode) over qubit interaction graph |
+| `scotch_gmap` | SCOTCH `gmap` (CeCILL-C) | HDH Native | Yes | Tier 2 (`benchmarks/external/scotch`) | Yes | Yes | Dual-recursive-bipartitioning mapper with `cmpltw` capacities and `deco 0` distance matrix |
+| `freight_streaming` | FREIGHT (MIT, SEA 2023) | HDH Native | Yes | Tier 2 (`benchmarks/external/freight`) | No | No | Fast multi-pass streaming hypergraph partitioner (`freight_con` over `export_freight_netl`) |
 | `exact_ilp` | SciPy / HiGHS MILP | HDH Native | Yes | Tier 1 (`scipy`) | Yes | No | License-free exact static qubit-level hypergraph min-cut |
 | `dagp_acyclic` | `dagP` (`rMLGP`, LGPL-3.0) | HDH Native | Yes | Tier 2 (`benchmarks/external/dagp`) | No | No | Multilevel acyclic DAG partitioner over HDH causal DAG (balances DAG nodes; qubit overflow audited) |
 | `mldhgp_acyclic` | `mlDHGP` (`DHGP`, GPLv3) | HDH Native | Yes | Tier 2 (`benchmarks/external/mldhgp`) | No | No | Multilevel directed acyclic hypergraph partitioner (`export_hdh_dhgr`, external GPLv3 CLI; balances nodes) |
 | `hmetis_cli` | hMETIS binary | HDH Native | Yes | External binary (`HDH_HMETIS_BIN`) | No | No | User-supplied non-commercial binary via `.hgr` export (never bundled) |
+| `patoh_cli` | PaToH binary | HDH Native | Yes | External binary (`HDH_PATOH_BIN`) | No | No | User-supplied non-commercial binary via `.patoh` export (never bundled) |
 | `disqco_mlfm` | DISQCO MLFM | DQC Entanglement | No (circuit) | Tier 2 (`benchmarks/external/disqco`) | Yes | Yes | Isolated `qiskit==1.2.4` env; temporal hypergraph multilevel FM |
 | `disqco_fgp_roee` | DISQCO FGP-rOEE | DQC Entanglement | No (circuit) | Tier 2 (`benchmarks/external/disqco`) | Yes | No | Isolated `qiskit==1.2.4` env; Baker et al. FGP-rOEE |
 | `autocomm_pymetis` | AutoComm (PyMetis init) | DQC Entanglement | No (circuit) | Tier 2 (`benchmarks/external/autocomm`) | Yes | No | MICRO 2022 Cat-comm/TP-comm burst aggregation on PyMetis static placement |
@@ -79,8 +83,19 @@ bash benchmarks/external/memq_dqc/setup.sh
 bash benchmarks/external/pytket_dqc/setup.sh   # requires system Graphviz headers (e.g. `brew install graphviz`)
 bash benchmarks/external/dagp/setup.sh         # compiles GT-TDAlab/dagP rMLGP with scons + clang
 bash benchmarks/external/mldhgp/setup.sh       # compiles DanielSeemaier/kahypar (DHGP, GPLv3) via cmake + minimal Boost
+bash benchmarks/external/scotch/setup.sh       # compiles INRIA SCOTCH gmap/gpart (CeCILL-C) via cmake + make
+bash benchmarks/external/freight/setup.sh      # compiles KaHIP/FREIGHT freight_con (MIT) via cmake
 bash benchmarks/external/qdice/setup.sh        # installs MSRG/Q-DICE isolated environment
 ```
+
+### Additional Ecosystem Tools & Platform Notes
+
+Several related tools from the literature carry platform-specific or architectural prerequisites and are therefore documented rather than bundled into default local bring-up:
+
+- **Zoltan / Zoltan2 (Trilinos, BSD-3):** Distributed-memory MPI hypergraph partitioner requiring an MPI toolchain (`mpicc`/Trilinos); consumes HDH's `.hgr` exporter (`export_hgr`) directly on HPC clusters.
+- **HeiCut (KaHIP/HeiCut, MIT):** Hypergraph min-cut / partitioning library requiring system Intel `oneTBB` (`brew install tbb` / `libtbb-dev`).
+- **FitCut:** Research DQC community-detection prototype relying on a precompiled 2008 Linux x86 binary (`CommunityDetectionExecutable`, Linux-only).
+- **QSPLIT-MLFT (`qsplit_mlft`) & CutQC:** Fragment execution and maximum-likelihood / tensor-network recombination libraries that require externally supplied cut locations rather than providing an automated cut-finding algorithm.
 
 You can also point any isolated environment to a custom Python path via `HDH_EXT_ENV_<NAME>` (for example, `HDH_EXT_ENV_DISQCO=/path/to/venv/bin/python`).
 

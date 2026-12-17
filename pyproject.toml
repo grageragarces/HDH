@@ -32,6 +32,7 @@ scipy = {version = ">=1.10", optional = true}
 mtkahypar = {version = ">=1.5", optional = true}
 pymetis = {version = ">=2023.1", optional = true}
 kaminpar = {version = ">=3.0", optional = true}
+kahip = {version = ">=3.15", optional = true}
 qiskit-addon-cutting = {version = ">=0.10", optional = true}
 qevedo-compiler = {version = ">=0.4", optional = true}
 qcut = {version = ">=2.0", optional = true}
@@ -49,11 +50,12 @@ scipy = ["scipy"]
 mtkahypar = ["mtkahypar"]
 pymetis = ["pymetis"]
 kaminpar = ["kaminpar"]
+kahip = ["kahip"]
 qiskit-cutting = ["qiskit-addon-cutting", "qiskit-aer"]
 qevedo = ["qevedo-compiler"]
 qcut = ["qcut"]
 qdislib = ["qdislib"]
-external-tier1 = ["scipy", "mtkahypar", "pymetis", "kaminpar", "qiskit-addon-cutting", "qevedo-compiler", "qcut", "qdislib"]
+external-tier1 = ["scipy", "mtkahypar", "pymetis", "kaminpar", "kahip", "qiskit-addon-cutting", "qevedo-compiler", "qcut", "qdislib"]
 all = ["kahypar", "pennylane", "cirq", "amazon-braket-sdk", "graphix", "metis", "qiskit-aer"]
 
 [tool.poetry.group.dev.dependencies]

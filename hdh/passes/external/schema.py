@@ -405,6 +405,147 @@ def export_hdh_dhgr(hdh: HDH) -> Tuple[str, List[NodeID]]:
     return "\n".join([header] + edge_lines) + "\n", ordered_nodes
 
 
+def export_patoh(
+    hdh: HDH,
+    *,
+    quantum_only: bool = True,
+) -> Tuple[str, List[str]]:
+    """Export the qubit-level hypergraph of ``hdh`` in PaToH format.
+
+    Uses 1-indexed cells and net-weighted scheme ``2``:
+    header ``1 <n_cells> <n_nets> <n_pins> 2``, followed by ``<weight> <pins...>``.
+    """
+    wires, edges, weights = extract_qubit_hypergraph(hdh, quantum_only=quantum_only)
+    n_pins = sum(len(e) for e in edges)
+    lines = [f"1 {len(wires)} {len(edges)} {n_pins} 2"]
+    for verts, w in zip(edges, weights):
+        pins = " ".join(str(v + 1) for v in verts)
+        lines.append(f"{w} {pins}")
+    return "\n".join(lines) + "\n", wires
+
+
+def export_freight_netl(
+    hdh: HDH,
+    *,
+    quantum_only: bool = True,
+) -> Tuple[str, List[str]]:
+    """Export the qubit-level hypergraph of ``hdh`` in FREIGHT node-centric netlist format.
+
+    Format (``KaHIP/FREIGHT``):
+        Header: ``<n_nodes> <n_nets> 1`` (weighted nets, 1-indexed).
+        Line ``i`` (1-indexed vertex): ``net_1 weight_1 net_2 weight_2 ...``.
+    Works across all HDH computation models (Circuit, MBQC, QW, QCA, Hamilton).
+    """
+    wires, edges, weights = extract_qubit_hypergraph(hdh, quantum_only=quantum_only)
+    n_nodes = len(wires)
+    n_nets = len(edges)
+    incident: List[List[Tuple[int, int]]] = [[] for _ in range(n_nodes)]
+    for net_idx, (verts, w) in enumerate(zip(edges, weights), start=1):
+        w_int = max(1, int(w))
+        for v in verts:
+            incident[v].append((net_idx, w_int))
+    lines = [f"{n_nodes} {n_nets} 1"]
+    for nets in incident:
+        tokens: List[str] = []
+        for net_id, w_int in nets:
+            tokens.append(str(net_id))
+            tokens.append(str(w_int))
+        lines.append(" ".join(tokens))
+    return "\n".join(lines) + "\n", wires
+
+
+def export_scotch_graph(
+    hdh: HDH,
+    *,
+    quantum_only: bool = True,
+) -> Tuple[str, List[str]]:
+    """Export the qubit interaction graph of ``hdh`` in SCOTCH ``.grf`` format.
+
+    Uses 0-indexed vertices with edge weights (``fmt=010``: ``degree w_1 v_1 ...``).
+    Works across all HDH computation models (Circuit, MBQC, QW, QCA, Hamilton).
+    """
+    wires, weighted_edges = extract_qubit_interaction_graph(hdh, quantum_only=quantum_only)
+    n = len(wires)
+    adj: List[List[Tuple[int, int]]] = [[] for _ in range(n)]
+    for u, v, w in weighted_edges:
+        w_int = max(1, int(w))
+        adj[u].append((v, w_int))
+        adj[v].append((u, w_int))
+    n_arcs = sum(len(nbrs) for nbrs in adj)
+    lines = [
+        "0",
+        f"{n} {n_arcs}",
+        "0 010",
+    ]
+    for nbrs in adj:
+        parts = [str(len(nbrs))]
+        for v, w_int in nbrs:
+            parts.append(str(w_int))
+            parts.append(str(v))
+        lines.append(" ".join(parts))
+    return "\n".join(lines) + "\n", wires
+
+
+def export_scotch_arch(
+    caps: Sequence[int],
+    dist: Optional[Sequence[Sequence[float]]] = None,
+) -> str:
+    """Export a SCOTCH target architecture ``.tgt`` file for ``gmap``.
+
+    - When ``dist is None``, emits ``cmpltw <k> <cap_0> ... <cap_{k-1}>``,
+      preserving heterogeneous QPU capacities natively.
+    - When ``dist`` is provided, emits a raw decomposition architecture
+      (``deco 0``) encoding both heterogeneous per-QPU capacities and the
+      full pairwise inter-QPU communication distance matrix.
+    """
+    k = len(caps)
+    weights = [max(1, int(c)) for c in caps]
+    if dist is None or k <= 1:
+        w_str = " ".join(str(w) for w in weights)
+        return f"cmpltw {k} {w_str}\n"
+
+    # Assign unique heap indices for a balanced binary decomposition tree of k terminals.
+    term_nums = [1] * k
+
+    def _assign_tree(indices: List[int], node_id: int) -> None:
+        if len(indices) == 1:
+            term_nums[indices[0]] = node_id
+            return
+        mid = len(indices) // 2
+        _assign_tree(indices[:mid], 2 * node_id)
+        _assign_tree(indices[mid:], 2 * node_id + 1)
+
+    _assign_tree(list(range(k)), 1)
+    max_num = max(term_nums)
+
+    # Scale off-diagonal distances to positive integers >= 1.
+    off_diag = [
+        float(dist[i][j])
+        for i in range(k)
+        for j in range(i)
+        if float(dist[i][j]) > 0
+    ]
+    min_pos = min(off_diag) if off_diag else 1.0
+    scale = 1.0 if min_pos >= 1.0 else (10.0 / min_pos)
+
+    lines = [
+        "deco 0",
+        f"{k} {max_num}",
+    ]
+    for i in range(k):
+        lines.append(f"{i} {weights[i]} {term_nums[i]}")
+
+    dist_vals: List[str] = []
+    for i in range(1, k):
+        for j in range(i):
+            d_ij = 0.5 * (float(dist[i][j]) + float(dist[j][i]))
+            d_int = max(1, int(round(d_ij * scale)))
+            dist_vals.append(str(d_int))
+    if dist_vals:
+        lines.append(" ".join(dist_vals))
+    return "\n".join(lines) + "\n"
+
+
 def hdh_to_qiskit_circuit(
     hdh: HDH,
     *,

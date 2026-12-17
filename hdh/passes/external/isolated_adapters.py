@@ -31,9 +31,13 @@ from .schema import (
     HardwareSpec,
     audit_partition_capacity,
     ensure_circuit_hdh,
+    export_freight_netl,
     export_hdh_dag_dot,
     export_hdh_dhgr,
     export_hgr,
+    export_patoh,
+    export_scotch_arch,
+    export_scotch_graph,
     extract_qubit_interaction_graph,
     qubit_assignment_to_hdh_partitions,
     score_hdh_partitions,
@@ -670,6 +674,332 @@ def run_hmetis_cli(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
     )
 
 
+# ---------------------------------------------------------------------------
+# 12. SCOTCH gmap (INRIA, CeCILL-C) — Topology- & Capacity-Aware Graph Mapper
+# ---------------------------------------------------------------------------
+
+def _resolve_scotch_binary() -> Optional[Path]:
+    override = os.environ.get("HDH_SCOTCH_GMAP_BIN")
+    if override:
+        p = Path(override)
+        return p if p.is_file() else None
+    default_bin = resolve_worker_script("scotch", "src_upstream/build/bin/gmap")
+    return default_bin if default_bin.is_file() else None
+
+
+def _check_scotch_bin() -> Tuple[bool, str]:
+    bin_path = _resolve_scotch_binary()
+    if bin_path is not None:
+        return True, f"SCOTCH gmap ready ({bin_path})"
+    return (
+        False,
+        "SCOTCH gmap binary not built. Run `bash benchmarks/external/scotch/setup.sh` "
+        "or set HDH_SCOTCH_GMAP_BIN=/path/to/gmap.",
+    )
+
+
+def run_scotch_gmap(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    bin_path = _resolve_scotch_binary()
+    if bin_path is None:
+        raise RuntimeError(
+            "SCOTCH gmap binary not found. Run `bash benchmarks/external/scotch/setup.sh`."
+        )
+
+    caps = spec.normalised_caps()
+    k = spec.k
+    grf_text, wires = export_scotch_graph(hdh, quantum_only=True)
+    n_wires = len(wires)
+    tgt_text = export_scotch_arch(caps, dist=spec.dist)
+
+    caveats = [
+        "SCOTCH gmap performs static dual-recursive-bipartitioning mapping over the "
+        "clique-expanded HDH qubit interaction graph (telegate-only, no dynamic teledata)."
+    ]
+    if spec.dist is not None:
+        caveats.append("Mapped onto custom pairwise QPU distance topology via SCOTCH `deco 0`.")
+    elif spec.is_heterogeneous():
+        caveats.append("Mapped onto heterogeneous QPU capacities via SCOTCH `cmpltw`.")
+
+    if n_wires == 0 or k == 1:
+        wire_to_block = {w: 0 for w in wires}
+        elapsed = 0.0
+    else:
+        with tempfile.TemporaryDirectory(prefix="hdh_scotch_") as td:
+            grf_path = Path(td) / "hdh.grf"
+            tgt_path = Path(td) / "arch.tgt"
+            map_path = Path(td) / "out.map"
+            grf_path.write_text(grf_text, encoding="utf-8")
+            tgt_path.write_text(tgt_text, encoding="utf-8")
+            cmd = [
+                str(bin_path),
+                str(grf_path),
+                str(tgt_path),
+                str(map_path),
+                "-Cd",
+                "-b0.0",
+                "-cbq",
+            ]
+            t0 = time.perf_counter()
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=spec.timeout_s,
+                check=False,
+            )
+            elapsed = time.perf_counter() - t0
+            if proc.returncode != 0 or not map_path.is_file():
+                raise RuntimeError(
+                    f"SCOTCH gmap failed (rc={proc.returncode}).\n"
+                    f"STDOUT: {proc.stdout[-500:]}\nSTDERR: {proc.stderr[-500:]}"
+                )
+            lines = [ln.strip() for ln in map_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            n_entries = int(lines[0])
+            if n_entries != n_wires or len(lines) < n_wires + 1:
+                raise RuntimeError(
+                    f"SCOTCH gmap returned {n_entries} mapping entries for {n_wires} qubits."
+                )
+            wire_to_block: Dict[str, int] = {}
+            for line in lines[1 : n_wires + 1]:
+                v_str, p_str = line.split()
+                wire_to_block[wires[int(v_str)]] = int(p_str)
+
+    partitions = qubit_assignment_to_hdh_partitions(hdh, wire_to_block, k)
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+    if overflow > 0:
+        caveats.append(f"Violated per-QPU qubit caps {caps} by {overflow} total qubit slots (used={used}).")
+
+    ver = "CeCILL-C"
+    try:
+        v_proc = subprocess.run([str(bin_path), "-V"], capture_output=True, text=True, timeout=5)
+        first = (v_proc.stdout + "\n" + v_proc.stderr).strip().splitlines()[0]
+        if "version" in first:
+            ver = first.split("version", 1)[1].strip().split()[0]
+    except Exception:
+        pass
+
+    return ComparisonResult(
+        backend="scotch_gmap",
+        display_name="SCOTCH gmap (topology-aware)",
+        version=ver,
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=True,
+        feasible=ok,
+        ebits=q_cost,
+        primitive_breakdown={"telegate": q_cost, "hdh_classical_cut": c_cost},
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=True,
+        topology_aware=True,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=caveats,
+        metadata={"arch_mode": "deco" if spec.dist is not None else "cmpltw"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 13. User-Supplied PaToH Binary Adapter (non-commercial binary, never bundled)
+# ---------------------------------------------------------------------------
+
+def _check_patoh_bin() -> Tuple[bool, str]:
+    bin_path = os.environ.get("HDH_PATOH_BIN")
+    if bin_path and Path(bin_path).is_file():
+        return True, f"user binary at {bin_path}"
+    return False, "Set HDH_PATOH_BIN=/path/to/patoh (non-commercial external binary, not bundled)."
+
+
+def run_patoh_cli(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    bin_path = os.environ.get("HDH_PATOH_BIN")
+    if not bin_path or not Path(bin_path).is_file():
+        raise RuntimeError(
+            "HDH_PATOH_BIN is not set or does not point to an executable PaToH binary."
+        )
+    caps = spec.normalised_caps()
+    patoh_text, wires = export_patoh(hdh, quantum_only=True)
+    with tempfile.TemporaryDirectory(prefix="hdh_patoh_") as td:
+        in_path = Path(td) / "workload.patoh"
+        in_path.write_text(patoh_text, encoding="utf-8")
+        t0 = time.perf_counter()
+        proc = subprocess.run(
+            [bin_path, str(in_path), str(spec.k), "FI=0.05", f"SD={int(spec.seed)}"],
+            capture_output=True,
+            text=True,
+            timeout=spec.timeout_s,
+            check=False,
+        )
+        elapsed = time.perf_counter() - t0
+        part_file = Path(f"{in_path}.part.{spec.k}")
+        if proc.returncode != 0 or not part_file.is_file():
+            raise RuntimeError(f"PaToH failed (rc={proc.returncode}): {proc.stderr[-500:]}")
+        membership = [int(tok) for tok in part_file.read_text(encoding="utf-8").split()]
+
+    wire_to_block = {wires[i]: membership[i] for i in range(len(wires))}
+    partitions = qubit_assignment_to_hdh_partitions(hdh, wire_to_block, spec.k)
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+
+    return ComparisonResult(
+        backend="patoh_cli",
+        display_name="PaToH (external binary)",
+        version="user-binary",
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=True,
+        feasible=ok,
+        ebits=q_cost,
+        primitive_breakdown={"telegate": q_cost, "hdh_classical_cut": c_cost},
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=False,
+        topology_aware=False,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=["Invoked user-supplied non-commercial PaToH binary via .patoh file interchange."],
+    )
+
+
+# ---------------------------------------------------------------------------
+# 14. FREIGHT (KaHIP/FREIGHT, MIT, SEA 2023) — Streaming Hypergraph Partitioner
+# ---------------------------------------------------------------------------
+
+def _resolve_freight_binary() -> Optional[Path]:
+    override = os.environ.get("HDH_FREIGHT_BIN")
+    if override:
+        p = Path(override)
+        return p if p.is_file() else None
+    default_bin = resolve_worker_script("freight", "src_upstream/build/freight_con")
+    return default_bin if default_bin.is_file() else None
+
+
+def _check_freight_bin() -> Tuple[bool, str]:
+    bin_path = _resolve_freight_binary()
+    if bin_path is not None:
+        return True, f"FREIGHT freight_con ready ({bin_path})"
+    return (
+        False,
+        "FREIGHT binary not built. Run `bash benchmarks/external/freight/setup.sh` "
+        "or set HDH_FREIGHT_BIN=/path/to/freight_con.",
+    )
+
+
+def run_freight_streaming(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    bin_path = _resolve_freight_binary()
+    if bin_path is None:
+        raise RuntimeError(
+            "FREIGHT binary not found. Run `bash benchmarks/external/freight/setup.sh`."
+        )
+
+    caps = spec.normalised_caps()
+    k = spec.k
+    netl_text, wires = export_freight_netl(hdh, quantum_only=True)
+    n_wires = len(wires)
+    n_nets = int(netl_text.splitlines()[0].split()[1])
+
+    caveats = [
+        "FREIGHT (KaHIP/FREIGHT, SEA 2023) is a fast single/multi-pass streaming "
+        "hypergraph partitioner optimizing connectivity (km1) with uniform balance constraints."
+    ]
+    if spec.is_heterogeneous():
+        caveats.append("FREIGHT targets uniform block balance rather than heterogeneous per-QPU capacities.")
+    if spec.dist is not None:
+        caveats.append("FREIGHT does not use network distance matrix `dist`.")
+
+    if n_wires == 0 or k == 1 or n_nets == 0:
+        wire_to_block = {w: i % k for i, w in enumerate(wires)}
+        elapsed = 0.0
+    else:
+        with tempfile.TemporaryDirectory(prefix="hdh_freight_") as td:
+            in_path = Path(td) / "hdh.netl"
+            out_path = Path(td) / "hdh.part"
+            in_path.write_text(netl_text, encoding="utf-8")
+            cmd = [
+                str(bin_path),
+                str(in_path),
+                f"--k={k}",
+                f"--seed={int(spec.seed)}",
+                "--imbalance=3",
+                "--num_streams_passes=3",
+                "--ram_stream",
+                "--output_filename",
+                str(out_path),
+                "--suppress_output",
+            ]
+            t0 = time.perf_counter()
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=spec.timeout_s,
+                check=False,
+            )
+            elapsed = time.perf_counter() - t0
+            if proc.returncode != 0 or not out_path.is_file():
+                raise RuntimeError(
+                    f"FREIGHT failed (rc={proc.returncode}).\n"
+                    f"STDOUT: {proc.stdout[-500:]}\nSTDERR: {proc.stderr[-500:]}"
+                )
+            membership = [
+                int(line.strip())
+                for line in out_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        if len(membership) != n_wires:
+            raise RuntimeError(
+                f"FREIGHT returned {len(membership)} assignments for {n_wires} qubits."
+            )
+        wire_to_block = {wires[i]: int(membership[i]) for i in range(n_wires)}
+
+    partitions = qubit_assignment_to_hdh_partitions(hdh, wire_to_block, k)
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+    if overflow > 0:
+        caveats.append(f"Violated per-QPU qubit caps {caps} by {overflow} total qubit slots (used={used}).")
+
+    ver = "MIT"
+    upstream_dir = bin_path.parents[1]
+    if (upstream_dir / ".git").exists():
+        try:
+            sha = subprocess.check_output(
+                ["git", "-C", str(upstream_dir), "rev-parse", "--short", "HEAD"],
+                text=True,
+            ).strip()
+            ver = f"git-{sha}"
+        except Exception:
+            pass
+
+    return ComparisonResult(
+        backend="freight_streaming",
+        display_name="FREIGHT (streaming hypergraph)",
+        version=ver,
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=True,
+        feasible=ok,
+        ebits=q_cost,
+        primitive_breakdown={"telegate": q_cost, "hdh_classical_cut": c_cost},
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=False,
+        topology_aware=False,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=caveats,
+        metadata={"n_nets": n_nets, "stream_passes": 3},
+    )
+
+
 def register_isolated_adapters() -> None:
     register_cutter(
         CutterSpec(
@@ -813,5 +1143,41 @@ def register_isolated_adapters() -> None:
             description="User-supplied non-commercial hMETIS binary via HDH .hgr export (set HDH_HMETIS_BIN).",
             runner=run_hmetis_cli,
             availability=_check_hmetis_bin,
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="scotch_gmap",
+            display_name="SCOTCH gmap (topology-aware)",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=True,
+            description="INRIA SCOTCH gmap (CeCILL-C) dual-recursive-bipartitioning mapper with native heterogeneous capacities and QPU distance topology.",
+            runner=run_scotch_gmap,
+            availability=_check_scotch_bin,
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="patoh_cli",
+            display_name="PaToH (external binary)",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=True,
+            description="User-supplied non-commercial PaToH binary via HDH .patoh export (set HDH_PATOH_BIN).",
+            runner=run_patoh_cli,
+            availability=_check_patoh_bin,
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="freight_streaming",
+            display_name="FREIGHT (streaming hypergraph)",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=True,
+            description="KaHIP/FREIGHT (MIT, SEA 2023) fast streaming hypergraph partitioner optimizing connectivity over HDH.",
+            runner=run_freight_streaming,
+            availability=_check_freight_bin,
         )
     )

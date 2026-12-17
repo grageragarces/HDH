@@ -276,3 +276,41 @@ def test_comparison_stage_end_to_end_and_vector_figure(tmp_path: Path):
     assert data_paths["csv"].is_file()
     assert fig_paths["svg"].is_file() and fig_paths["svg"].stat().st_size > 1000
     assert fig_paths["pdf"].is_file() and fig_paths["pdf"].stat().st_size > 1000
+
+
+def test_new_exporters_and_scotch_topology_mapping():
+    """Verify SCOTCH (.grf/.tgt), FREIGHT (.netl), and PaToH (.patoh) exporters and SCOTCH deco 0."""
+    from hdh.passes.external import (
+        export_freight_netl,
+        export_patoh,
+        export_scotch_arch,
+        export_scotch_graph,
+    )
+
+    hdh = _chain_6q_hdh()
+    grf_text, grf_wires = export_scotch_graph(hdh)
+    assert len(grf_wires) == 6
+    assert grf_text.splitlines()[2] == "0 010"
+
+    tgt_cmpltw = export_scotch_arch([4, 2])
+    assert tgt_cmpltw.strip() == "cmpltw 2 4 2"
+
+    dist = [[0, 1, 10], [1, 0, 1], [10, 1, 0]]
+    tgt_deco = export_scotch_arch([2, 2, 2], dist=dist)
+    assert tgt_deco.splitlines()[0] == "deco 0"
+    assert tgt_deco.splitlines()[-1] == "1 10 1"
+
+    netl_text, netl_wires = export_freight_netl(hdh)
+    assert len(netl_wires) == 6
+    assert netl_text.splitlines()[0].startswith("6 ")
+
+    patoh_text, patoh_wires = export_patoh(hdh)
+    assert len(patoh_wires) == 6
+    assert patoh_text.splitlines()[0].startswith("1 6 ")
+
+    if cutter_status()["scotch_gmap"]["available"]:
+        res = run_cutter("scotch_gmap", hdh, HardwareSpec(k=3, cap=[2, 2, 2], dist=dist, seed=0))
+        assert res.feasible is True
+        assert res.topology_aware is True
+        assert res.metadata["arch_mode"] == "deco"
+        assert res.ebits == 2.0

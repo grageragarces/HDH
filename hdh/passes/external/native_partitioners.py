@@ -466,6 +466,81 @@ def run_exact_ilp(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
     )
 
 
+# ---------------------------------------------------------------------------
+# 5. KaHIP KaFFPa (Karlsruhe High Quality Partitioning, MIT)
+# ---------------------------------------------------------------------------
+
+def run_kahip_kaffpa(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    import kahip
+
+    caps = spec.normalised_caps()
+    wires, weighted_edges = extract_qubit_interaction_graph(hdh, quantum_only=True)
+    n = len(wires)
+    if sum(caps) < n:
+        raise RuntimeError(f"Total capacity {sum(caps)} < number of qubits {n}.")
+
+    caveats: List[str] = []
+    if spec.is_heterogeneous():
+        caveats.append("KaHIP KaFFPa targets uniform block balance rather than heterogeneous per-QPU capacities.")
+    if spec.dist is not None:
+        caveats.append("KaHIP KaFFPa does not use network distance matrix `dist`.")
+
+    t0 = time.perf_counter()
+    if n == 0 or spec.k == 1 or not weighted_edges:
+        wire_to_block = {}
+        idx = 0
+        for p, c in enumerate(caps):
+            for _ in range(c):
+                if idx < n:
+                    wire_to_block[wires[idx]] = p
+                    idx += 1
+        raw_cut = 0
+    else:
+        adj_lists: List[List[Tuple[int, int]]] = [[] for _ in range(n)]
+        for u, v, w in weighted_edges:
+            w_int = max(1, int(w))
+            adj_lists[u].append((v, w_int))
+            adj_lists[v].append((u, w_int))
+
+        vwgt = [1] * n
+        xadj = [0]
+        adjncy: List[int] = []
+        adjcwgt: List[int] = []
+        for nbrs in adj_lists:
+            for v, w_int in nbrs:
+                adjncy.append(v)
+                adjcwgt.append(w_int)
+            xadj.append(len(adjncy))
+
+        raw_cut, blocks = kahip.kaffpa(
+            vwgt,
+            xadj,
+            adjcwgt,
+            adjncy,
+            int(spec.k),
+            0.03,
+            True,
+            int(spec.seed),
+            kahip.STRONG,
+        )
+        wire_to_block = {wires[i]: int(blocks[i]) for i in range(n)}
+    elapsed = time.perf_counter() - t0
+
+    return _build_native_result(
+        backend="kahip_kaffpa",
+        display_name="KaHIP KaFFPa (qubit graph)",
+        version=_pkg_version("kahip"),
+        hdh=hdh,
+        spec=spec,
+        wire_to_block=wire_to_block,
+        runtime_s=elapsed,
+        heterogeneous_caps_supported=False,
+        topology_aware=False,
+        caveats=caveats,
+        metadata={"raw_graph_edge_cut": int(raw_cut), "n_wires": n, "mode": "STRONG"},
+    )
+
+
 def register_native_partitioners() -> None:
     register_cutter(
         CutterSpec(
@@ -513,5 +588,17 @@ def register_native_partitioners() -> None:
             description="License-free SciPy/HiGHS MILP solving static qubit-level hypergraph min-cut with hard capacities.",
             runner=run_exact_ilp,
             availability=lambda: _check_import("scipy.optimize", "scipy"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="kahip_kaffpa",
+            display_name="KaHIP KaFFPa (qubit graph)",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=False,
+            description="Karlsruhe High Quality Partitioning (KaHIP KaFFPa STRONG, MIT) over HDH qubit interaction graph.",
+            runner=run_kahip_kaffpa,
+            availability=lambda: _check_import("kahip"),
         )
     )
