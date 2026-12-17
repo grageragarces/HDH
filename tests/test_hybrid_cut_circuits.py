@@ -436,7 +436,7 @@ def test_exact_graphix_mbqc_hybrid_pattern_reconstruction():
 
     states = sorted(hdh_cz.nodes, key=lambda n: (hdh_cz.wire_of[n], hdh_cz.time_map[n]))
     hyb_move = apply_hybrid_cut(
-        hdh_cz, [{states[0], states[1]}, {states[2]}], max_gamma_sq=10.0, cutting_mode="locc"
+        hdh_cz, [{states[0], states[1]}, {states[2]}], max_gamma_sq=10.0, cutting_mode="joint_locc"
     )
     assert hyb_move.total_ebits == 1 and hyb_move.remaining_ebits == 0
     emitted_move = to_hybrid_distributed_graphix(hyb_move, exact=True)
