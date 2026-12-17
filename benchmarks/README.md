@@ -40,9 +40,14 @@ combining teledata and telegate cuts.
   memQ DQC, Qevedo HQA/FGP-rOEE, MSRG Q-DICE), and external circuit cutters
   (Qiskit Addon Cutting, FiQCI QCut, Qdislib, PennyLane qcut) on a long MQT
   Bench circuit (default: `cdkm_ripple_carry_adder`, $n=16$, depth 170,
-  heterogeneous `caps=[5,4,4,3]`), emitting CSV/JSON reports and an editable
-  vector `.svg`/`.pdf` versus figure. See `docs/external_cutters.md` and
-  `benchmarks/external/*/setup.sh`.
+  heterogeneous `caps=[5,4,4,3]`) or across an 8-circuit apples-to-apples suite
+  (`--suite`), emitting CSV/JSON reports and editable vector `.svg`/`.pdf`
+  figures. See `docs/external_cutters.md` and `benchmarks/external/*/setup.sh`.
+- `mqtbench_scaling_suite.py` — scaled MQT Bench benchmark evaluating 13
+  internal and external cutters from $n = 20$ to $n = 100$ qubits across 6
+  families and 5 hardware capacity regimes ($k = 4, 6, 8$ QPUs, tight vs. +25%
+  loose slack) with bounded memory (`gc.collect()` + RSS tracking) and
+  incremental JSON checkpointing.
 
 Run each script from the repo root; each writes a CSV and a PNG to
 `benchmarks/results/` (gitignored — regenerate on demand).

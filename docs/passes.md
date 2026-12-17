@@ -335,6 +335,38 @@ python -m benchmarks.external_vs_internal_comparison --suite
 python -m benchmarks.external_vs_internal_comparison --circuit cdkm_ripple_carry_adder --n-qubits 16 --caps 5,4,4,3
 ```
 
+#### Scaling Study: Larger Qubit Counts ($n = 20\text{--}100$) & Capacity Regimes ($k = 4, 6, 8$ QPUs)
+
+To stress-test runtime scaling, solver timeouts, and capacity-regime sensitivity beyond $n = 16$, `benchmarks/mqtbench_scaling_suite.py` evaluates 13 representative internal and external cutters across **6 MQT Bench families** (`cdkm_ripple_carry_adder`, `vbe_ripple_carry_adder`, `wstate`, `vqe_real_amp`, `qaoa`, `qft`) from **$n = 20$ to $n = 100$ qubits** (up to 14,904 gates / 63,684 HDH nodes, 45 s per-cutter timeout, 15 s for `exact_ilp`, peak RSS 630 MB), and across **5 hardware capacity regimes at $n \approx 40$** (`tight_homog_k4`, `tight_hetero_k4`, `loose_hetero_k4` with +25% slack, `tight_hetero_k6`, and `tight_hetero_k8`):
+
+![Scaled MQT Bench comparison across n=20-100 and 5 capacity regimes](img/external_vs_internal_mqtbench_scaling.svg)
+
+![Per-circuit-family entanglement scaling across n=20-100](img/external_vs_internal_mqtbench_scaling_per_family.svg)
+
+| Cutter | $n\approx 20$ e-bits (feas, ms) | $n\approx 40$ e-bits (feas, ms) | $n\approx 75$ e-bits (feas, ms) | $n\approx 100$ e-bits (feas, ms) | $n\approx 40$, $k=8$ tight hetero |
+|---|---|---|---|---|---|
+| **HDH `kahypar_cutter` + agg (`+2c`)** | 46.5 (6/6, 15 ms) | 163.5 (6/6, 78 ms) | 572.3 (6/6, 309 ms) | 995.8 (6/6, 907 ms) | 218.0 (6/6, 115 ms) |
+| **HDH `compute_cut` + agg (`+2c`)** | 42.8 (6/6, 21 ms) | 157.0 (6/6, 119 ms) | 562.0 (6/6, 559 ms) | 1035.8 (6/6, 1281 ms) | **181.3 (6/6, 159 ms)** |
+| **HDH `kahypar_cutter` (`0c`)** | 100.7 (6/6, 7 ms) | 307.0 (6/6, 24 ms) | 797.0 (6/6, 71 ms) | **1294.5 (6/6, 132 ms)** | 400.2 (6/6, 26 ms) |
+| **SCOTCH `gmap` (`0c`)** | 101.2 (6/6, 14 ms) | 312.5 (6/6, 13 ms) | 806.7 (6/6, 16 ms) | 1305.0 (6/6, 17 ms) | 402.5 (6/6, 15 ms) |
+| Exact ILP (`HiGHS`, `0c`) | 101.2 (6/6, 5.6 s) | 334.7 (6/6, 8.8 s) | 1002.8 (6/6, 12.1 s) | 1658.5 (6/6, 11.4 s) | 434.0 (6/6, 10.4 s) |
+| AutoComm (`seq`, `+2c`) | 66.5 (6/6, 3 ms) | 178.2 (6/6, 16 ms) | 479.5 (6/6, 86 ms) | 773.2 (6/6, 224 ms) | 216.2 (6/6, 17 ms) |
+| AutoComm (`PyMetis`, `+2c`) | 45.8 (**4/6**, 2 ms) | 108.8 (**0/6**, 9 ms) | 321.5 (**0/6**, 49 ms) | 557.8 (**1/6**, 123 ms) | 170.8 (**0/6**, 10 ms) |
+| DISQCO `MLFM` | 31.7 (6/6, 2.8 s) | 49.2 (**4/6**, 28.2 s) | 9.0 (**1/6**, 39.4 s) | 9.0 (**1/6**, 43.0 s) | 17.5 (**2/6**, 36.8 s) |
+| DISQCO `FGP-rOEE` | 87.2 (**5/6**, 7.5 s) | 199.0 (6/6, 121 ms) | 411.5 (6/6, 705 ms) | 620.0 (6/6, 1.8 s) | 398.7 (6/6, 183 ms) |
+| Quantinuum `pytket-dqc` | 34.3 (6/6, 0.9 s) | 69.7 (6/6, 1.2 s) | 322.5 (6/6, 2.6 s) | 180.6 (**5/6**, 9.3 s) | 160.7 (6/6, 2.7 s) |
+
+**Key scaling findings ($n = 20 \to 100$):**
+
+* **Structured circuits stay $O(1)$ e-bits in HDH out to $n = 100$:** Across `CDKM adder` (`8 e-bits` at $n=100$), `VBE adder` (`9 e-bits` at $n=100$), `W-state` (`6 e-bits`), and `VQE RealAmplitudes` (`9 e-bits`), HDH + Cat/TP-agg maintains flat $O(1)$ entanglement cost in milliseconds while `pytket-dqc` and `AutoComm (seq)` grow linearly (`44–590 e-bits`).
+* **Clear external solver scaling walls:** Even with a generous 45 s timeout, `DISQCO MLFM` times out on 2/6 tight-capacity workloads at $n = 40$ and 5/6 by $n = 75\text{--}100$ (completing 6/6 only under `+25%` loose slack), `pytket-dqc` hits the 45 s timeout on 100-qubit `QAOA`, `AutoComm (PyMetis)` fails tight heterogeneous capacities on almost every circuit for $n \ge 40$, and `Exact ILP` degrades to `1658.5` mean e-bits at $n = 100$ (`11.4 s`) vs. `HDH KaHyPar (0c)`'s `1294.5` in `132 ms` (**86× faster and 22% fewer e-bits**).
+* **Dense all-to-all workloads highlight the comm-qubit tradeoff:** On 100-qubit dense `QAOA` (14,904 gates) and `QFT`, HDH's strict 2-comm-qubit hold-interval budget saturates, leaving `QAOA` responsible for ~85% of HDH's 6-family arithmetic mean at $n = 100$ — underscoring why per-family scaling plots are essential alongside suite averages.
+* **Multi-QPU capacity regimes ($k = 4, 6, 8$):** `HDH compute_cut + agg (+2c)` achieves `6/6` feasibility across all 5 regimes and beats `AutoComm (seq, +2c)` in every single regime (`181.3` vs `216.2` at $k = 8$), while adding +25% slack (`loose_hetero_k4`) restores `6/6` feasibility for `AutoComm (PyMetis)` and `DISQCO MLFM`.
+
+```bash
+python -m benchmarks.mqtbench_scaling_suite --sizes 20,30,40,50,75,100 --regime-n 40 --timeout 45
+```
+
 ---
 
 ## Cut Cost Evaluation

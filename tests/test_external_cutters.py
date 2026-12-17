@@ -548,3 +548,22 @@ def test_hdh_burst_comm_full_mqtbench_statevector_verification():
         sv_expected = Statevector.from_label("0" * (2 * k)).tensor(sv_orig)
         fidelity = float(np.abs(np.vdot(sv_expected.data, sv_dist.data)) ** 2)
         assert np.isclose(fidelity, 1.0, atol=1e-10), f"{cname}: fidelity={fidelity}"
+
+
+def test_scaling_suite_capacity_and_qubit_helpers():
+    """Verify scaling suite qubit-count rounding and all 5 capacity-regime generators."""
+    from benchmarks.mqtbench_scaling_suite import DEFAULT_REGIMES, make_caps, valid_qubit_count
+
+    for nom in (20, 30, 40, 50, 75, 100):
+        vbe_n = valid_qubit_count("vbe_ripple_carry_adder", nom)
+        assert vbe_n >= 4 and (vbe_n - 1) % 3 == 0
+        cdkm_n = valid_qubit_count("cdkm_ripple_carry_adder", nom)
+        assert cdkm_n >= 4 and cdkm_n % 2 == 0
+
+    for reg in DEFAULT_REGIMES:
+        caps = make_caps(40, reg)
+        assert all(c >= 2 for c in caps)
+        if reg.startswith("tight_"):
+            assert sum(caps) == 40
+        else:
+            assert sum(caps) > 40

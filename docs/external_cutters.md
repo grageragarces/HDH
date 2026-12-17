@@ -121,6 +121,18 @@ The `--suite` run evaluates all 26 active entanglement-based cutters across **8 
 
 ![Apples-to-apples 8-circuit MQT Bench entanglement suite](img/external_vs_internal_mqtbench_suite.svg)
 
+### 5. Run the Scaled MQT Bench Suite ($n = 20\text{--}100$ & 5 Capacity Regimes)
+
+```bash
+python -m benchmarks.mqtbench_scaling_suite --sizes 20,30,40,50,75,100 --regime-n 40 --timeout 45
+```
+
+This evaluates 13 representative cutters across 6 MQT Bench families from $n = 20$ to $n = 100$ qubits (peak RSS ~630 MB) and 5 capacity regimes at $n \approx 40$ ($k = 4, 6, 8$ QPUs, tight vs. +25% loose slack), producing both summary and per-family editable vector figures:
+
+![Scaled MQT Bench comparison across n=20-100 and 5 capacity regimes](img/external_vs_internal_mqtbench_scaling.svg)
+
+![Per-circuit-family entanglement scaling across n=20-100](img/external_vs_internal_mqtbench_scaling_per_family.svg)
+
 ---
 
 ## Fairness & Metric Caveats
