@@ -7,6 +7,7 @@ from pennylane.tape import QuantumScript, OperationRecorder
 from pennylane.ops.op_math import Conditional
 from pennylane.measurements import MidMeasureMP,ProbabilityMP, ExpectationMP, SampleMP
 
+from hdh.converters.qiskit_converter import _check_is_circuit
 from hdh.hdh import HDH
 from hdh.models.circuit import Circuit
 
@@ -147,12 +148,17 @@ def to_pennylane(hdh: HDH) -> QuantumScript:
     `to_qiskit`. Measurements and conditional gates are replayed through
     `qml.measure` and `qml.cond`.
 
+    Raises:
+        NotImplementedError: If the HDH isn't of a circuit, e.g. a measurement
+            pattern or a quantum walk.
+
     Examples:
         >>> import pennylane as qml
         >>> script = qml.tape.QuantumScript([qml.Hadamard(0), qml.CNOT([0, 1])])
         >>> [op.name for op in to_pennylane(from_pennylane(script)).operations]
         ['Hadamard', 'CNOT']
     """
+    _check_is_circuit(hdh, "converted to PennyLane")
     qubit_indices: Set[int] = set()
     for node_id in hdh.nodes:
         q = _parse_qubit(node_id)

@@ -532,9 +532,23 @@ for i, sub_qc in enumerate(sub_circuits):
     print(sub_qc.draw())
 ```
 
-If you only need to convert a single HDH back to Qiskit without partitioning, use ``to_qiskit`` directly:
+### Turning an HDH back into a circuit or pattern
+
+If you don't need to partition, you can convert an HDH straight back. Which converter to use depends on what the HDH was made from:
+
+| Your HDH came from | Convert it back with |
+|---|---|
+| A circuit | ``to_qiskit`` or ``to_pennylane`` |
+| A Graphix pattern | ``to_graphix`` ([see the examples](#graphix-patterns)) |
+| A Hamiltonian | The functions in the [Hamiltonian guide](hamilton.md) |
+| The ``MBQC``, ``QW`` or ``QCA`` classes | Not possible yet |
+
+HDHs from the last three classes can't be converted because they don't record the angles or gates. For circuits, any SDK works in between: you can import from Cirq and convert back to Qiskit, for example.
+
+Here is the Qiskit version:
 
 ```python
+from qiskit import QuantumCircuit
 from hdh.converters import from_qiskit, to_qiskit
 
 qc = QuantumCircuit(2)
@@ -547,6 +561,8 @@ print(qc_reconstructed.draw())
 ```
 
 Gate parameters (angles for ``rx``, ``ry``, ``rz`` etc.) are stored on the HDH by ``from_qiskit`` and restored by ``to_qiskit``. An HDH built by hand without parameters reconstructs them as 0.
+
+If you use a circuit converter on an HDH that isn't of a circuit, you get an error that names the first step it can't convert.
 
 ### Hamiltonians (`HamiltonModel` & `hdh.hamilton`)
 

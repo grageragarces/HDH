@@ -17,7 +17,7 @@ from qiskit.circuit import Clbit, Gate, Qubit
 from qiskit.quantum_info import Operator
 
 from hdh.converters.qiskit_converter import (
-    _make_gate, _ordered_operations, _parse_cbit, _parse_qubit, from_qiskit,
+    _check_is_circuit, _make_gate, _ordered_operations, _parse_cbit, _parse_qubit, from_qiskit,
 )
 from hdh.hdh import EdgeRole, HDH, Hyperedge, NodeID, _coerce
 from hdh.passes.primitives import (
@@ -297,7 +297,7 @@ class _Distributor:
         self.hdh = hdh
         self.allowed = allowed
         self.part_of = _device_of_each(partitions)
-        self._check_is_circuit()
+        _check_is_circuit(hdh, "distributed")
 
         states: Dict[int, List[NodeID]] = {}
         for node in hdh.nodes:
@@ -366,22 +366,6 @@ class _Distributor:
         )
 
     # --- reading the HDH ---
-
-    def _check_is_circuit(self) -> None:
-        hdh = self.hdh
-        for node in hdh.nodes:
-            parse = _parse_qubit if hdh.node_types[node] == "q" else _parse_cbit
-            if parse(node) is None:
-                raise NotImplementedError(
-                    f"Only HDHs of circuits can be distributed; '{node}' is not a circuit "
-                    f"qubit ('q<i>') or bit ('c<i>')."
-                )
-        for edge in hdh.hyperedges:
-            if hdh.gate_name.get(edge) != "measure" and edge not in hdh.edge_args:
-                raise NotImplementedError(
-                    f"Only HDHs of circuits can be distributed; hyperedge {sorted(edge)} "
-                    f"doesn't record the gate it came from."
-                )
 
     def _device(self, node: NodeID) -> int:
         """The device `node` is assigned to, itself or through its wire."""

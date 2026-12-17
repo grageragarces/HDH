@@ -13,6 +13,9 @@
 
 - `to_distributed_qiskit` gives an error if a qubit is in more than one partition. It
   used to pick the last one without saying so.
+- `to_qiskit`, `partitions_to_qiskit` and `to_pennylane` give an error for HDHs that
+  aren't of a circuit (#104). They used to return a circuit that was empty, or had only
+  the measurements.
 
 ## 1.4.0
 

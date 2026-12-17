@@ -315,6 +315,34 @@ class _Operation:
         )
 
 
+def _check_is_circuit(hdh: HDH, action: str) -> None:
+    """Refuse an HDH that isn't of a circuit, rather than leave out what can't be converted.
+
+    Args:
+        action: What was asked for, e.g. ``"converted to Qiskit"``, for the error message.
+    """
+    problem = None
+    for node in sorted(hdh.nodes, key=lambda n: (hdh.time_map[n], n)):
+        parse = _parse_qubit if hdh.node_types[node] == "q" else _parse_cbit
+        if parse(node) is None:
+            problem = f"'{node}' is not a circuit's qubit or bit"
+            break
+    else:
+        unknown = [
+            sorted(edge) for edge in hdh.hyperedges
+            if hdh.gate_name.get(edge) != "measure" and edge not in hdh.edge_args
+        ]
+        if unknown:
+            edge = min(unknown, key=lambda nodes: (max(hdh.time_map[n] for n in nodes), nodes))
+            step = hdh.gate_name.get(frozenset(edge), "unnamed")
+            problem = f"step '{step}' ({', '.join(edge)}) is not recorded as a circuit gate"
+    if problem:
+        raise NotImplementedError(
+            f"Only HDHs of circuits can be {action}. In this one, {problem}. Use an HDH from a "
+            f"circuit converter such as from_qiskit, or from hdh.models.circuit.Circuit."
+        )
+
+
 def _ordered_operations(hdh: HDH) -> List[_Operation]:
     """Recover the instructions of a circuit HDH in an order that can be executed.
 
@@ -418,6 +446,10 @@ def to_qiskit(hdh: HDH) -> QuantumCircuit:
     parameters come from `HDH.gate_params` when recorded (e.g. by
     `from_qiskit`) and default to 0 otherwise.
 
+    Raises:
+        NotImplementedError: If the HDH isn't of a circuit, e.g. a measurement
+            pattern or a quantum walk.
+
     Examples:
         >>> from qiskit import QuantumCircuit
         >>> qc = QuantumCircuit(2)
@@ -425,6 +457,7 @@ def to_qiskit(hdh: HDH) -> QuantumCircuit:
         >>> [inst.operation.name for inst in to_qiskit(from_qiskit(qc)).data]
         ['h', 'cx']
     """
+    _check_is_circuit(hdh, "converted to Qiskit")
     qubit_indices: Set[int] = set()
     bit_indices:   Set[int] = set()
 
@@ -528,6 +561,9 @@ def partitions_to_qiskit(hdh: HDH, partitions: List[Set[str]]) -> List[QuantumCi
     Args:
         partitions: Node sets, e.g. from `compute_cut`.
 
+    Raises:
+        NotImplementedError: If the HDH isn't of a circuit.
+
     Examples:
         >>> from qiskit import QuantumCircuit
         >>> from hdh.passes.cut import compute_cut
@@ -538,4 +574,5 @@ def partitions_to_qiskit(hdh: HDH, partitions: List[Set[str]]) -> List[QuantumCi
         >>> cut_cost, [c.num_qubits for c in partitions_to_qiskit(hdh, partitions)]
         (0, [2, 2])
     """
+    _check_is_circuit(hdh, "converted to Qiskit")
     return [to_qiskit(_project_hdh(hdh, node_set)) for node_set in partitions]
