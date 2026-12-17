@@ -8,23 +8,13 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-from hdh.hdh import HDH
-from qiskit.circuit import Clbit
+from hdh.hdh import HDH, Hyperedge, NodeID
+from qiskit.circuit import Clbit, ControlledGate, Instruction
 from qiskit.circuit.controlflow import ControlFlowOp, IfElseOp
-from qiskit.circuit.library import (
-    HGate, IGate, XGate, YGate, ZGate,
-    SGate, SdgGate, TGate, TdgGate,
-    SXGate, SXdgGate,
-    RXGate, RYGate, RZGate, U1Gate, U2Gate, U3Gate,
-    CXGate, CYGate, CZGate, CHGate, ECRGate,
-    SwapGate, iSwapGate,
-    CCXGate, CSGate, CSdgGate, CSXGate, CSwapGate,
-    PhaseGate, CPhaseGate, Reset,
-    RZZGate, RXXGate, RYYGate, RZXGate,
-    CRZGate, CRXGate, CRYGate,
-)
+from qiskit.circuit.library import get_standard_gate_name_mapping
 import re
 
+from hdh.converters._gates import angles_for, cannot_rebuild, qiskit_name
 from hdh.models.circuit import Circuit
 
 # These converters target the circuit model only, whose HDHs name every
@@ -208,90 +198,6 @@ def from_qiskit(qc: QuantumCircuit) -> HDH:
 
     return circuit.build_hdh()
 
-def _make_gate(name: str, params: Optional[List] = None):
-    """
-    Build a Qiskit gate object from an HDH gate name.
-
-    Args:
-        name: Lower-case gate name as stored in ``hdh.gate_name``
-        params: Rotation angles, when the HDH carries them
-
-    Returns:
-        Gate instance, or None if the name is not recognised.
-    """
-    p = params or []
-
-    _FIXED = {
-        "h":       HGate(),
-        "i":       IGate(),
-        "id":      IGate(),
-        "x":       XGate(),
-        "y":       YGate(),
-        "z":       ZGate(),
-        "s":       SGate(),
-        "sdg":     SdgGate(),
-        "t":       TGate(),
-        "tdg":     TdgGate(),
-        "sx":      SXGate(),
-        "sxdg":    SXdgGate(),
-        "cx":      CXGate(),
-        "cnot":    CXGate(),
-        "cy":      CYGate(),
-        "cz":      CZGate(),
-        "ch":      CHGate(),
-        "ecr":     ECRGate(),
-        "cs":      CSGate(),
-        "csdg":    CSdgGate(),
-        "csx":     CSXGate(),
-        "swap":    SwapGate(),
-        "iswap":   iSwapGate(),
-        "ccx":     CCXGate(),
-        "toffoli": CCXGate(),
-        "cswap":   CSwapGate(),
-        "fredkin": CSwapGate(),
-        "reset":   Reset(),
-    }
-
-    if name in _FIXED:
-        return _FIXED[name]
-
-    theta = p[0] if p else 0.0
-    phi   = p[1] if len(p) > 1 else 0.0
-    lam   = p[2] if len(p) > 2 else 0.0
-
-    _PARAMETRIC = {
-        "rx":     RXGate(theta),
-        "ry":     RYGate(theta),
-        "rz":     RZGate(theta),
-        "p":      PhaseGate(theta),
-        "phase":  PhaseGate(theta),
-        "u1":     U1Gate(theta),
-        "u2":     U2Gate(theta, phi),
-        "u3":     U3Gate(theta, phi, lam),
-        "u":      U3Gate(theta, phi, lam),
-        "cp":     CPhaseGate(theta),
-        "cphase": CPhaseGate(theta),
-        "cu1":    CPhaseGate(theta),
-        "rzz":    RZZGate(theta),
-        "rxx":    RXXGate(theta),
-        "ryy":    RYYGate(theta),
-        "rzx":    RZXGate(theta),
-        "crz":    CRZGate(theta),
-        "crx":    CRXGate(theta),
-        "cry":    CRYGate(theta),
-    }
-
-    if name in _PARAMETRIC:
-        if not p:
-            print(
-                f"[WARNING] Gate '{name}' is parametric but no parameters were stored "
-                f"in the HDH. Defaulting to theta=phi=lambda=0."
-            )
-        return _PARAMETRIC[name]
-
-    return None
-
-
 @dataclass(frozen=True)
 class _Operation:
     """One circuit instruction recovered from an HDH, in the HDH's own indices.
@@ -326,6 +232,38 @@ class _Operation:
             [(("q", q), t + reads_qubit) for q, t in zip(self.qubits, self.qubit_times)]
             + [(("c", b), t + reads_bit) for b, t in zip(self.bits, self.bit_times)]
         )
+
+
+# Qiskit's standard gates by name, and reset. A barrier-like delay and a global phase act on no
+# state, and a measurement is converted separately.
+_STANDARD_GATES = {
+    name: gate for name, gate in get_standard_gate_name_mapping().items()
+    if name not in {"measure", "delay", "global_phase"}
+}
+
+
+def _rebuild_gate(op: _Operation) -> Instruction:
+    """The Qiskit gate for an operation of an HDH.
+
+    Raises:
+        NotImplementedError: If it isn't one of Qiskit's standard gates, under any SDK's name.
+        ValueError: If the HDH has the wrong number of angles for it.
+    """
+    name = qiskit_name(op.name)
+    gate = _STANDARD_GATES.get(name)
+    options = {}
+    if gate is None:
+        # Qiskit adds e.g. "_o0" to the name of a gate triggered by a control being 0.
+        name, _, state = name.rpartition("_o")
+        gate = _STANDARD_GATES.get(name)
+        if isinstance(gate, ControlledGate) and state.isdigit():
+            options["ctrl_state"] = int(state)
+        else:
+            gate = None
+    if gate is None or gate.num_qubits != len(op.qubits):
+        raise cannot_rebuild(op.name, len(op.qubits), "Qiskit")
+    angles = angles_for(op.name, op.params, len(gate.params))
+    return gate.base_class(*angles, **options) if angles or options else gate
 
 
 def _check_is_circuit(hdh: HDH, action: str) -> None:
@@ -462,12 +400,14 @@ def to_qiskit(hdh: HDH) -> QuantumCircuit:
     """Convert an HDH back into a Qiskit `QuantumCircuit`.
 
     Each multi-qubit gate is rebuilt from its ``_stage2`` hyperedge. Gate
-    parameters come from `HDH.gate_params` when recorded (e.g. by
-    `from_qiskit`) and default to 0 otherwise.
+    angles come from `HDH.gate_params`.
 
     Raises:
         NotImplementedError: If the HDH isn't of a circuit, e.g. a measurement
-            pattern or a quantum walk.
+            pattern or a quantum walk, or if it has a gate that isn't in
+            Qiskit's standard library.
+        ValueError: If the angles of a gate are missing, or there are too many
+            or too few of them.
 
     Examples:
         >>> from qiskit import QuantumCircuit
@@ -502,40 +442,30 @@ def to_qiskit(hdh: HDH) -> QuantumCircuit:
     qc = QuantumCircuit(n_qubits, n_bits) if n_bits > 0 else QuantumCircuit(n_qubits)
 
     for op in _ordered_operations(hdh):
-        name, params = op.name, op.params
-        q_indices = [qubit_map[q] for q in op.qubits if q in qubit_map]
-        c_indices = [bit_map[c] for c in op.bits if c in bit_map]
-        sort_time = op.sort_key[0]
-
-        if name == "measure":
-            qc.measure(q_indices, c_indices)
+        qubits = [qubit_map[q] for q in op.qubits]
+        bits = [bit_map[c] for c in op.bits]
+        if op.name == "measure":
+            qc.measure(qubits, bits)
             continue
-
-        gate = _make_gate(name, params)
-        if gate is None:
-            print(f"[WARNING] Unrecognised gate '{name}' at t={sort_time} on qubits {q_indices} - skipped.")
-            continue
-
-        if any(qi >= n_qubits or qi < 0 for qi in q_indices):
-            print(f"[WARNING] Gate '{name}' references out-of-range qubits {q_indices} - skipped.")
-            continue
-
-        if gate.num_qubits != len(q_indices):
-            print(f"[WARNING] Gate '{name}' expects {gate.num_qubits} qubits but got {len(q_indices)} - skipped.")
-            continue
-
-        if op.conditional and c_indices:
-            ctrl_bit = c_indices[0]
-            if ctrl_bit >= n_bits:
-                print(f"[WARNING] Conditional gate '{name}' references out-of-range classical bit {ctrl_bit} - applied unconditionally.")
-                qc.append(gate, q_indices)
-            else:
-                with qc.if_test((qc.clbits[ctrl_bit], 1)):
-                    qc.append(gate, q_indices)
+        gate = _rebuild_gate(op)
+        if op.conditional:
+            with qc.if_test((qc.clbits[bits[0]], 1)):
+                qc.append(gate, qubits)
         else:
-            qc.append(gate, q_indices)
+            qc.append(gate, qubits)
 
     return qc
+
+
+def _condition_bits(hdh: HDH, edge: Hyperedge) -> Set[NodeID]:
+    """The classical nodes that decide whether a conditional gate runs.
+
+    They are on a hyperedge of their own, not on the gate's quantum ones.
+    """
+    if hdh.hyperedge_realisation.get(edge) != "p" or edge not in hdh.edge_args:
+        return set()
+    # edge_args store the tick after the bit's value, not the value's own.
+    return {hdh.node_id(f"c{bit}", time - 1) for bit, time in hdh.edge_args[edge][1]}
 
 
 def _project_hdh(hdh: HDH, node_set: Set[str]) -> HDH:
@@ -553,7 +483,7 @@ def _project_hdh(hdh: HDH, node_set: Set[str]) -> HDH:
         sub.add_node(hdh.wire_of[nid], hdh.time_map[nid], hdh.node_types[nid], node_real=hdh.node_realisation.get(nid, "a"))
 
     for edge in hdh.hyperedges:
-        if not edge.issubset(node_set):
+        if not edge.issubset(node_set) or not _condition_bits(hdh, edge) <= node_set:
             continue
         sub.add_hyperedge(
             set(edge),
@@ -575,13 +505,15 @@ def partitions_to_qiskit(hdh: HDH, partitions: List[Set[str]]) -> List[QuantumCi
 
     Each circuit keeps only the gates entirely inside its partition; gates
     across partitions are the cuts a distributed run must implement with
-    communication primitives.
+    communication primitives. That includes a gate that depends on a bit
+    measured in another partition.
 
     Args:
         partitions: Node sets, e.g. from `compute_cut`.
 
     Raises:
-        NotImplementedError: If the HDH isn't of a circuit.
+        NotImplementedError: If the HDH isn't of a circuit, or has a gate that
+            isn't in Qiskit's standard library.
 
     Examples:
         >>> from qiskit import QuantumCircuit

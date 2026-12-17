@@ -265,11 +265,14 @@ def test_exact_cut_reconstruction_every_supported_2q_gate(gate_name, params):
     assert emitted.bell_pairs == 0
 
     # Monolithic reference
-    from hdh.converters.qiskit_converter import _make_gate
+    from hdh.converters.qiskit_converter import _Operation, _rebuild_gate
 
     qc_ref = QuantumCircuit(2)
     qc_ref.ry(0.8, 0); qc_ref.rx(1.2, 1); qc_ref.rz(0.3, 0)
-    qc_ref.append(_make_gate(gate_name, params), [0, 1])
+    qc_ref.append(
+        _rebuild_gate(_Operation(gate_name, (0, 1), (0, 0), params=tuple(params) if params else None)),
+        [0, 1],
+    )
     qc_ref.ry(0.4, 0); qc_ref.rx(0.6, 1)
 
     got = _exact_qpd_expectation_density_matrix(emitted, "XZ")

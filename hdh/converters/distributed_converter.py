@@ -17,7 +17,7 @@ from qiskit.circuit import Clbit, Gate, Qubit
 from qiskit.quantum_info import Operator
 
 from hdh.converters.qiskit_converter import (
-    _check_is_circuit, _make_gate, _ordered_operations, _parse_cbit, _parse_qubit, from_qiskit,
+    _check_is_circuit, _ordered_operations, _parse_cbit, _parse_qubit, _rebuild_gate, from_qiskit,
 )
 from hdh.hdh import EdgeRole, HDH, Hyperedge, NodeID, _coerce
 from hdh.passes.primitives import (
@@ -374,15 +374,6 @@ class _Distributor:
                 return self.part_of[item]
         raise ValueError(f"Node '{node}' is in none of the partitions.")
 
-    def _gate(self, op) -> Gate:
-        gate = _make_gate(op.name, op.params)
-        if gate is None or gate.num_qubits != len(op.qubits):
-            raise NotImplementedError(
-                f"Gate '{op.name}' on {len(op.qubits)} qubit(s) can't be rebuilt in Qiskit. "
-                f"Decompose it before building the HDH."
-            )
-        return gate
-
     def _advance(self, q: int, time: int, role: Optional[str] = EdgeRole.TELEDATA.value) -> int:
         """Step qubit `q` to its state at `time` and return that state's device.
 
@@ -413,10 +404,10 @@ class _Distributor:
         (q,), (time,) = op.qubits, op.qubit_times
         device = self._advance(q, time)
         self._move(q, device, time)
-        self._apply(op, self._gate(op), [self.at[q][1]], device, time)
+        self._apply(op, _rebuild_gate(op), [self.at[q][1]], device, time)
 
     def _multi_qubit_gate(self, op) -> None:
-        gate = self._gate(op)
+        gate = _rebuild_gate(op)
         if op.conditional:
             # One step per qubit; nothing in the HDH joins the qubits.
             gate_time = max(op.qubit_times)

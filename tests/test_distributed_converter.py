@@ -5,7 +5,7 @@ import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit.library import (
     CCXGate, CPhaseGate, CSwapGate, CXGate, CYGate, CZGate, HGate, RXGate, RZGate,
-    SwapGate, TGate, iSwapGate,
+    SwapGate, TGate, get_standard_gate_name_mapping, iSwapGate,
 )
 
 from hdh.converters import from_qiskit, to_distributed_qiskit
@@ -90,7 +90,28 @@ def _cut_quantum_edges(hdh, partitions):
             if hdh.hyperedge_types[e] == "q" and len({part_of[n] for n in e}) > 1}
 
 
+def _every_gate_on_several_qubits():
+    for name, gate in sorted(get_standard_gate_name_mapping().items()):
+        if gate.num_qubits > 1:
+            angles = [0.3, 0.5, 0.7, 1.1][:len(gate.params)]
+            yield pytest.param(gate.base_class(*angles) if angles else gate, id=name)
+
+
 class TestEquivalence:
+    @pytest.mark.parametrize("gate", _every_gate_on_several_qubits())
+    def test_every_standard_gate_across_devices(self, gate):
+        """One qubit per device, starting from a state that shows any difference."""
+        qc = QuantumCircuit(gate.num_qubits)
+        for q in range(gate.num_qubits):
+            qc.ry(0.4 + 0.3 * q, q)
+            qc.rz(0.9 - 0.2 * q, q)
+        qc.append(gate, range(gate.num_qubits))
+        result = to_distributed_qiskit(
+            from_qiskit(qc), _wires(*([q] for q in range(gate.num_qubits))))
+        _assert_equivalent(qc, result)
+        _assert_only_bell_pairs_cross_devices(result)
+        assert result.ebits > 0
+
     @pytest.mark.parametrize("seed", range(40))
     def test_any_node_partition_of_a_random_circuit(self, seed):
         # Random node partitions also move qubits during gates and measure on

@@ -38,7 +38,7 @@ from hdh.converters.distributed_converter import (
 )
 from hdh.converters.qiskit_converter import (
     _check_is_circuit,
-    _make_gate,
+    _rebuild_gate,
     _ordered_operations,
     _parse_cbit,
     _parse_qubit,
@@ -552,7 +552,7 @@ class _HybridQiskitDistributor(_Distributor):
         cur_node = self.hdh.node_id(f"q{q}", time)
         device = self._advance(q, time)
         self._move_with_edge(q, device, time, frozenset({prev_node, cur_node}))
-        self._apply(op, self._gate(op), [self.at[q][1]], device, time)
+        self._apply(op, _rebuild_gate(op), [self.at[q][1]], device, time)
 
     def _multi_qubit_gate(self, op) -> None:
         if op.conditional:
@@ -575,7 +575,7 @@ class _HybridQiskitDistributor(_Distributor):
         stage2_edge = frozenset(edge_nodes)
 
         if not _is_circuit_cut_edge(self.hdh, stage2_edge):
-            gate = self._gate(op)
+            gate = _rebuild_gate(op)
             device, shared = self._plan(op, gate, before, after)
             if len({*before, *after}) > 1:
                 role = EdgeRole.TELEGATE if shared else EdgeRole.TELEDATA

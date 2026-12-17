@@ -1,12 +1,14 @@
-from typing import Dict, List, Any, Optional, Set, Union
+from typing import Dict, List, Any, Optional, Sequence, Set, Union
+import inspect
 import re
-import warnings
 
 import pennylane as qml
+from pennylane.operation import Operation
 from pennylane.tape import QuantumScript, OperationRecorder
 from pennylane.ops.op_math import Conditional
 from pennylane.measurements import MidMeasureMP,ProbabilityMP, ExpectationMP, SampleMP
 
+from hdh.converters._gates import angles_for, cannot_rebuild, qiskit_name
 from hdh.converters.qiskit_converter import _check_is_circuit
 from hdh.hdh import HDH
 from hdh.models.circuit import Circuit
@@ -35,38 +37,64 @@ def _parse_cbit(node_id: str) -> Optional[int]:
     m = _C_RE.match(node_id)
     return int(m.group(1)) if m else None
 
-def _mk_op(name: str, params: List[Any], wires: List[int]):
-    """Build a PennyLane operation from an HDH-style gate name.
+def _own_gates() -> Dict[str, type]:
+    """PennyLane's gates by lower-case name: those on a fixed number of wires that only take
+    angles."""
+    gates = {}
+    for _, cls in inspect.getmembers(qml, inspect.isclass):
+        if (
+            issubclass(cls, Operation)
+            and isinstance(cls.num_wires, int)
+            and isinstance(cls.num_params, int)
+            and (cls.num_params == 0 or cls.ndim_params == (0,) * cls.num_params)
+        ):
+            gates[cls.__name__.lower()] = cls
+    return gates
+
+
+_OWN_GATES = _own_gates()
+
+# PennyLane's version of Qiskit's gates, where the name differs.
+_FROM_QISKIT = {
+    "id": qml.Identity,
+    "h": qml.Hadamard,
+    "x": qml.PauliX,
+    "y": qml.PauliY,
+    "z": qml.PauliZ,
+    "sdg": lambda wires: qml.adjoint(qml.S(wires)),
+    "tdg": lambda wires: qml.adjoint(qml.T(wires)),
+    "sxdg": lambda wires: qml.adjoint(qml.SX(wires)),
+    "p": qml.PhaseShift,
+    "u": qml.U3,
+    "cx": qml.CNOT,
+    "cp": qml.ControlledPhaseShift,
+    "cu1": qml.ControlledPhaseShift,
+    "rxx": qml.IsingXX,
+    "ryy": qml.IsingYY,
+    "rzz": qml.IsingZZ,
+    "ccx": qml.Toffoli,
+}
+_ANGLES = {"p": 1, "u": 3, "cp": 1, "cu1": 1, "rxx": 1, "ryy": 1, "rzz": 1}
+
+
+def _mk_op(name: str, params: Optional[Sequence[float]], wires: List[int]):
+    """Build a PennyLane operation from a gate's name in an HDH, whichever SDK it is from.
 
     Constructing the returned op enqueues it on whatever queuing context is
     currently active (e.g. inside a `qml.tape.make_qscript`-wrapped function),
     which is how `to_pennylane` uses this.
+
+    Raises:
+        NotImplementedError: If PennyLane has no such gate.
+        ValueError: If the HDH has the wrong number of angles or qubits for it.
     """
-    n = name.lower()
-    # minimal gate LUT; extend as needed
-    if n in {"h", "hadamard"}:
-        return qml.Hadamard(wires=wires[0])
-    if n in {"x", "paulix"}:
-        return qml.PauliX(wires=wires[0])
-    if n in {"y", "pauliy"}:
-        return qml.PauliY(wires=wires[0])
-    if n in {"z", "pauliz"}:
-        return qml.PauliZ(wires=wires[0])
-    if n == "rx":
-        return qml.RX(params[0] if params else 0.0, wires=wires[0])
-    if n == "ry":
-        return qml.RY(params[0] if params else 0.0, wires=wires[0])
-    if n == "rz":
-        return qml.RZ(params[0] if params else 0.0, wires=wires[0])
-    if n in {"cx", "cnot"}:
-        return qml.CNOT(wires=wires[:2])
-    if n == "cz":
-        return qml.CZ(wires=wires[:2])
-    if n == "swap":
-        return qml.SWAP(wires=wires[:2])
-    # fall back: Identity to keep place without failing
-    warnings.warn(f"[to_pennylane] Unknown/unsupported gate '{name}', inserting Identity.")
-    return qml.Identity(wires=wires[0])
+    common = qiskit_name(name)
+    if common in _FROM_QISKIT:
+        return _FROM_QISKIT[common](*angles_for(name, params, _ANGLES.get(common, 0)), wires=wires)
+    gate = _OWN_GATES.get(name) or _OWN_GATES.get(common)
+    if gate is None:
+        raise cannot_rebuild(name, len(wires), "PennyLane")
+    return gate(*angles_for(name, params, gate.num_params), wires=wires)
 
 # ---------- from_pennylane ----------
 
@@ -104,6 +132,8 @@ def from_pennylane(circ_like: Union[QuantumScript, OperationRecorder]) -> HDH:
             if cbit == next_cbit:
                 next_cbit += 1
             circuit.add_instruction("measure", [wire2idx[w]], [cbit])
+            if getattr(op, "reset", False):
+                circuit.add_instruction("reset", [wire2idx[w]])
             continue
 
         # conditional op (qml.cond -> Conditional container)
@@ -150,7 +180,10 @@ def to_pennylane(hdh: HDH) -> QuantumScript:
 
     Raises:
         NotImplementedError: If the HDH isn't of a circuit, e.g. a measurement
-            pattern or a quantum walk.
+            pattern or a quantum walk, if PennyLane doesn't have one of its
+            gates, or if a gate depends on a bit that isn't measured before it.
+        ValueError: If the angles of a gate are missing, or it has the wrong
+            number of angles or qubits.
 
     Examples:
         >>> import pennylane as qml
@@ -235,15 +268,18 @@ def to_pennylane(hdh: HDH) -> QuantumScript:
             if name == "measure":
                 cbit_to_mp[cbit] = qml.measure(wires[0])
                 continue
+            if name == "reset" and not is_cond:
+                qml.measure(wires[0], reset=True)  # PennyLane resets by measuring
+                continue
 
-            if is_cond and cbit in cbit_to_mp:
-                qml.cond(cbit_to_mp[cbit], lambda n=name, p=params, w=wires: _mk_op(n, p, w))()
-            else:
-                if is_cond:
-                    warnings.warn(
-                        f"[to_pennylane] Conditional gate '{name}' at t={sort_time} has no "
-                        f"matching measurement - applying unconditionally."
-                    )
+            if not is_cond:
                 _mk_op(name, params, wires)
+                continue
+            if cbit not in cbit_to_mp:
+                raise NotImplementedError(
+                    f"Gate '{name}' depends on classical bit {cbit}, which isn't measured before "
+                    f"it. A condition in PennyLane needs a measurement."
+                )
+            qml.cond(cbit_to_mp[cbit], lambda n=name, p=params, w=wires: _mk_op(n, p, w))()
 
     return qml.tape.make_qscript(_replay)()

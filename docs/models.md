@@ -543,9 +543,9 @@ If you don't need to partition, you can convert an HDH straight back. Which conv
 | A Hamiltonian | The functions in the [Hamiltonian guide](hamilton.md) |
 | The ``MBQC``, ``QW`` or ``QCA`` classes | Not possible yet |
 
-HDHs from the last three classes can't be converted because they don't record the angles or gates. For circuits, any SDK works in between: you can import from Cirq and convert back to Qiskit, for example.
+HDHs from the ``MBQC``, ``QW`` and ``QCA`` classes can't be converted because they don't record the angles or gates.
 
-Here is the Qiskit version:
+Here is an example with Qiskit:
 
 ```python
 from qiskit import QuantumCircuit
@@ -560,7 +560,40 @@ qc_reconstructed = to_qiskit(hdh)
 print(qc_reconstructed.draw())
 ```
 
-Gate parameters (angles for ``rx``, ``ry``, ``rz`` etc.) are stored on the HDH by ``from_qiskit`` and restored by ``to_qiskit``. An HDH built by hand without parameters reconstructs them as 0.
+**Which gates come back?** All of Qiskit's standard gates, with their angles. Every angle needs a value, so a circuit with a Qiskit ``Parameter`` gives an error until you set it with ``assign_parameters``.
+
+Gates that you define yourself, or from a matrix, give an error, because an HDH only stores the name, angles and qubits of each gate. Break them into standard gates first:
+
+```python
+from qiskit import QuantumCircuit
+from hdh.converters import from_qiskit, to_qiskit
+
+qc = QuantumCircuit(2)
+qc.unitary([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], [0, 1])
+
+hdh = from_qiskit(qc.decompose()) # without decompose(), to_qiskit gives an error
+print(to_qiskit(hdh).draw())
+```
+
+**Can I change SDK on the way?** Yes. You can import a circuit from Qiskit, OpenQASM, PennyLane, Cirq or Amazon Braket, and convert it to Qiskit or PennyLane. For example, from Cirq to Qiskit:
+
+```python
+import cirq
+from hdh.converters import from_cirq, to_qiskit
+
+a, b = cirq.LineQubit.range(2)
+circuit = cirq.Circuit(cirq.H(a), cirq.Z(b)**0.25, cirq.CNOT(a, b), cirq.rx(0.3)(b))
+
+print(to_qiskit(from_cirq(circuit)).draw())
+```
+
+The new circuit does the same as the original, but some gates have another name. Here, ``cirq.Z(b)**0.25`` becomes a ``t`` gate. A one-qubit gate that has no name in Qiskit becomes a ``u`` gate, which can be any one-qubit gate.
+
+You get an error instead of a circuit if:
+
+* the SDK you convert to doesn't have one of the gates, such as ``cirq.SWAP**0.5`` in Qiskit
+* a Cirq or Braket gate depends on the result of a measurement
+* a Cirq measurement changes its result with ``invert_mask`` or ``confusion_map``
 
 If you use a circuit converter on an HDH that isn't of a circuit, you get an error that names the first step it can't convert.
 

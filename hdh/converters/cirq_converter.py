@@ -1,10 +1,12 @@
-from typing import Dict
+from typing import Dict, List, Optional, Set, Tuple, Union
+import math
 import sys
 import os
 import cirq
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
+from hdh.converters._gates import fixed_gate, general_gate
 from hdh.hdh import HDH
 from hdh.models.circuit import Circuit
 
@@ -30,42 +32,61 @@ def _qubit_index_map(c: cirq.Circuit) -> Dict[cirq.Qid, int]:
     ordered = sorted(c.all_qubits(), key=_key)
     return {q: i for i, q in enumerate(ordered)}
 
-def _gate_name(gate: cirq.Gate) -> str:
-    """Map a Cirq gate to its HDH/Qiskit-style lower-case name.
+# Cirq writes rotations as powers of a gate. Each one is a rotation by pi times the power, up to a
+# global phase.
+_ROTATIONS = {
+    cirq.XPowGate: "rx",
+    cirq.YPowGate: "ry",
+    cirq.ZPowGate: "rz",
+    cirq.CZPowGate: "cp",
+    cirq.XXPowGate: "rxx",
+    cirq.YYPowGate: "ryy",
+    cirq.ZZPowGate: "rzz",
+    cirq.ISwapPowGate: "xx_plus_yy",
+}
 
-    Recognised power gates (`HPowGate`, `XPowGate`, `CNotPowGate`, etc.) map
-    to their standard gate names regardless of exponent; anything else falls
-    back to the gate class's own name, lower-cased.
+
+def _name_and_angles(gate: Union[cirq.Gate, cirq.Operation]) -> Tuple[str, Optional[List[float]]]:
+    """Qiskit's name for a Cirq gate, and its angles.
+
+    A gate that Qiskit doesn't have keeps the name of its class, such as ``"fsimgate"``.
     """
-    if isinstance(gate, cirq.HPowGate):
-        return "h"
-    if isinstance(gate, cirq.XPowGate):
-        return "x"
-    if isinstance(gate, cirq.YPowGate):
-        return "y"
-    if isinstance(gate, cirq.ZPowGate):
-        return "z"
-    if isinstance(gate, cirq.CNotPowGate):
-        return "cx"
-    if isinstance(gate, cirq.CZPowGate):
-        return "cz"
-    if isinstance(gate, cirq.SwapPowGate):
-        return "swap"
-    if isinstance(gate, cirq.MeasurementGate):
-        return "measure"
-    return gate.__class__.__name__.lower()
+    own_name = type(gate).__name__.lower()
+    if not own_name.endswith(("gate", "channel")):
+        own_name += "gate"  # so that a custom gate isn't taken for a standard one
+    rotation = next((name for cls, name in _ROTATIONS.items() if isinstance(gate, cls)), None)
 
-def _is_measure(op: cirq.Operation) -> bool:
-    """Return whether `op` is a Cirq measurement."""
-    return isinstance(op.gate, cirq.MeasurementGate)
+    if isinstance(gate, cirq.ResetChannel):
+        return "reset", None
+    if cirq.is_parameterized(gate):
+        return rotation or own_name, None
+    shape = cirq.qid_shape(gate)
+    matrix = cirq.unitary(gate, None) if len(shape) <= 3 and set(shape) == {2} else None
+    if matrix is None:
+        return own_name, None
+
+    name = fixed_gate(matrix)
+    if name:
+        return name, None
+    if rotation:
+        angle = math.pi * gate.exponent
+        return rotation, [-angle, 0.0] if rotation == "xx_plus_yy" else [angle]
+    return general_gate(matrix) or (own_name, None)
 
 # -------- main --------
 
 def from_cirq(c: cirq.Circuit) -> HDH:
     """Convert a Cirq circuit to an HDH.
 
-    Supports standard gates and measurement. Classically controlled
-    operations are not supported.
+    Gates get Qiskit's names, e.g. ``"t"`` for ``cirq.Z**0.25``. Sub-circuits
+    (`cirq.CircuitOperation`) are expanded. The result of a qubit's first
+    measurement goes to the classical bit with the same number as the qubit,
+    and those of later measurements to new bits after the last qubit's.
+
+    Raises:
+        NotImplementedError: If a gate depends on a measurement, or a
+            measurement changes its result (``invert_mask`` or
+            ``confusion_map``).
 
     Examples:
         >>> import cirq
@@ -74,19 +95,40 @@ def from_cirq(c: cirq.Circuit) -> HDH:
         >>> from_cirq(circuit).get_num_qubits()
         2
     """
+    c = cirq.unroll_circuit_op(c, deep=True, tags_to_check=None)
     circuit = Circuit()
     qmap = _qubit_index_map(c)
+    used_bits: Set[int] = set()
+    next_bit = len(qmap)
 
-    for moment in c:
-        for op in moment.operations:
-            if _is_measure(op):
-                q_indices = [qmap[q] for q in op.qubits]
-                circuit.add_instruction("measure", q_indices, None)
-                continue
+    for op in c.all_operations():
+        if cirq.control_keys(op):
+            raise NotImplementedError(
+                f"'{op}' depends on a measurement, which from_cirq doesn't support yet."
+            )
+        qubits = [qmap[q] for q in op.qubits]
+        gate = op.untagged if op.gate is None else op.gate
 
-            name = _gate_name(op.gate)
-            q_indices = [qmap[q] for q in op.qubits]
-            modifies_flags = [True] * len(q_indices)
-            circuit.add_instruction(name, q_indices, None, modifies_flags)
+        if isinstance(gate, cirq.MeasurementGate):
+            if any(gate.invert_mask) or gate.confusion_map:
+                raise NotImplementedError(
+                    f"Measurement '{gate.key}' changes its result with invert_mask or "
+                    f"confusion_map, which an HDH can't store."
+                )
+            bits = []
+            for q in qubits:
+                if q in used_bits:
+                    bits.append(next_bit)
+                    next_bit += 1
+                else:
+                    bits.append(q)
+                    used_bits.add(q)
+            circuit.add_instruction("measure", qubits, bits)
+        elif isinstance(gate, (cirq.IdentityGate, cirq.WaitGate)):
+            for q in qubits:  # separately, because they don't link the qubits
+                circuit.add_instruction("id", [q])
+        else:
+            name, angles = _name_and_angles(gate)
+            circuit.add_instruction(name, qubits, params=angles)
 
     return circuit.build_hdh()

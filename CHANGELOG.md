@@ -16,6 +16,36 @@
 - `to_qiskit`, `partitions_to_qiskit` and `to_pennylane` give an error for HDHs that
   aren't of a circuit (#104). They used to return a circuit that was empty, or had only
   the measurements.
+- `to_qiskit` and `partitions_to_qiskit` convert all of Qiskit's standard gates (#106).
+  They used to leave out 21 of them, including `rzz`, `crx` and `ecr`, and gates
+  triggered by a control being 0. `to_distributed_qiskit` accepts these gates too.
+- Circuits can go from PennyLane to Qiskit and back. `to_qiskit` used to leave out
+  PennyLane's `Hadamard` and Pauli gates, and `to_pennylane` replaced most gates with
+  an identity.
+- `partitions_to_qiskit` leaves out a gate that depends on a bit measured in another
+  partition. It used to apply the gate every time.
+- `from_pennylane` keeps the reset of a measurement with `reset=True`.
+- `to_pennylane` gives an error for a gate that depends on a bit that isn't measured
+  before it. It used to apply the gate every time, with a warning.
+- `from_cirq` and `from_braket` keep the angles of gates (#108), so these circuits can
+  be converted to Qiskit and PennyLane. `from_cirq` used to turn a power of a gate into
+  the gate itself, such as `T` into `Z`.
+- `from_braket` keeps the `control` and `power` options of a gate. It used to drop the
+  control qubits, so partitioning gave too low a cost for these circuits.
+- `from_cirq` expands sub-circuits, recognises resets, and gives each measurement of a
+  qubit its own bit. The second result used to replace the first.
+- `from_cirq` gives an error for gates that depend on a measurement, and for
+  `invert_mask` and `confusion_map`. It used to ignore the condition or the change.
+
+### Changed
+
+- `to_qiskit`, `partitions_to_qiskit` and `to_pennylane` give an error for a gate they
+  can't rebuild, such as one defined by a matrix. They used to leave it out, or replace
+  it, with a warning. Decompose these gates before building the HDH.
+- They also give an error for a gate whose angles are missing, such as a Qiskit
+  `Parameter` without a value. The angles used to be set to 0, with a warning.
+- `from_cirq` uses the name of the gate that is applied, such as `t` or `rx`, where it
+  used to say `z` or `x`.
 
 ## 1.4.0
 
