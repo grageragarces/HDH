@@ -77,6 +77,11 @@ def kahypar_cutter(
     seed: int = 0,
     config_path: Optional[str] = None,
     suppress_output: bool = True,
+    hybrid_cut: bool = False,
+    max_gamma_sq: float = 100.0,
+    cutting_mode: str = "joint_locc",
+    bell_fidelity: Optional[float] = None,
+    n_shots: Optional[int] = None,
 ):
     """Partition by qubit with KaHyPar, keeping each qubit on one device.
 
@@ -109,6 +114,11 @@ def kahypar_cutter(
             "`kahypar` is not installed. Install it (e.g. `pip install kahypar==1.3.6`) "
             "and ensure you have the build requirements from the PyPI page."
         ) from e
+
+    if hybrid_cut:
+        ok, reason = is_hybrid_cut_compatible(hdh)
+        if not ok:
+            raise ValueError(f"kahypar_cutter(hybrid_cut=True): {reason}")
 
     if k <= 0:
         raise ValueError("k must be >= 1")
@@ -263,6 +273,17 @@ def kahypar_cutter(
 
     node_assignment = {nid: b for b, part in enumerate(partitions) for nid in part}
     cut_cost = _compute_cut_cost(hdh, node_assignment)
+    if hybrid_cut:
+        hyb = apply_hybrid_cut(
+            hdh,
+            partitions,
+            max_gamma_sq=max_gamma_sq,
+            cutting_mode=cutting_mode,
+            bell_fidelity=bell_fidelity,
+            n_shots=n_shots,
+            inplace=True,
+        )
+        return partitions, hyb
     return partitions, cut_cost
 
 
@@ -274,6 +295,11 @@ def kahypar_cutter_nodebalanced(
     config_path: Optional[str] = None,
     epsilon: float = 0.03,
     suppress_output: bool = True,
+    hybrid_cut: bool = False,
+    max_gamma_sq: float = 100.0,
+    cutting_mode: str = "joint_locc",
+    bell_fidelity: Optional[float] = None,
+    n_shots: Optional[int] = None,
 ):
     """Partition nodes with KaHyPar, balancing node counts and ignoring qubit
     capacity.
@@ -284,7 +310,8 @@ def kahypar_cutter_nodebalanced(
     the ``kahypar`` extra.
 
     Returns:
-        ``(partitions, cut_cost)``, as in `compute_cut`.
+        ``(partitions, cut_cost)`` when ``hybrid_cut=False``, or
+        ``(partitions, HybridCutResult)`` when ``hybrid_cut=True``.
     """
     try:
         import kahypar  # type: ignore
@@ -292,6 +319,11 @@ def kahypar_cutter_nodebalanced(
         raise ImportError(
             "`kahypar` is not installed. Install it (e.g. `pip install kahypar==1.3.6`)."
         ) from e
+
+    if hybrid_cut:
+        ok, reason = is_hybrid_cut_compatible(hdh)
+        if not ok:
+            raise ValueError(f"kahypar_cutter_nodebalanced(hybrid_cut=True): {reason}")
 
     if k <= 0:
         raise ValueError("k must be >= 1")
@@ -389,6 +421,17 @@ def kahypar_cutter_nodebalanced(
 
     node_assignment = {nid: b for b, part in enumerate(partitions) for nid in part}
     cut_cost = _compute_cut_cost(hdh, node_assignment)
+    if hybrid_cut:
+        hyb = apply_hybrid_cut(
+            hdh,
+            partitions,
+            max_gamma_sq=max_gamma_sq,
+            cutting_mode=cutting_mode,
+            bell_fidelity=bell_fidelity,
+            n_shots=n_shots,
+            inplace=True,
+        )
+        return partitions, hyb
     return partitions, cut_cost
 
 # ------------------------------- Greedy partitioning on HDH -------------------------------
@@ -672,7 +715,12 @@ def compute_cut(hdh_graph, k: int, cap, *,
                 reserve_frac: float = 0.08,
                 predictive_reject: bool = True,
                 seed: int = 0,
-                _order: Optional[List[int]] = None) -> Tuple[List[Set[str]], int]:
+                hybrid_cut: bool = False,
+                max_gamma_sq: float = 100.0,
+                cutting_mode: str = "joint_locc",
+                bell_fidelity: Optional[float] = None,
+                n_shots: Optional[int] = None,
+                _order: Optional[List[int]] = None):
     """Capacity-aware greedy partitioner: split an HDH across `k` devices of
     `cap` qubits each, minimising cut hyperedges.
 
@@ -712,8 +760,25 @@ def compute_cut(hdh_graph, k: int, cap, *,
         >>> cost
         1
     """
+    if hybrid_cut and _order is None:
+        ok, reason = is_hybrid_cut_compatible(hdh_graph)
+        if not ok:
+            raise ValueError(f"compute_cut(hybrid_cut=True): {reason}")
+
     if not hdh_graph.nodes or not hdh_graph.hyperedges:
-        return [set() for _ in range(k)], 0
+        empty_parts = [set() for _ in range(k)]
+        if hybrid_cut and _order is None:
+            return empty_parts, apply_hybrid_cut(
+                hdh_graph,
+                empty_parts,
+                max_gamma_sq=max_gamma_sq,
+                cutting_mode=cutting_mode,
+                bell_fidelity=bell_fidelity,
+                n_shots=n_shots,
+                dist=dist,
+                inplace=True,
+            )
+        return empty_parts, 0
 
     if dist is not None and _order is None:
         # Topology-aware: try several device orders (a walk through the
@@ -736,6 +801,18 @@ def compute_cut(hdh_graph, k: int, cap, *,
             raise RuntimeError(
                 f"compute_cut: no device order gave a complete assignment within the "
                 f"capacity constraints (k={k}, cap={caps}). Try a larger `cap` and/or `k`.")
+        if hybrid_cut:
+            hyb = apply_hybrid_cut(
+                hdh_graph,
+                best[1],
+                max_gamma_sq=max_gamma_sq,
+                cutting_mode=cutting_mode,
+                bell_fidelity=bell_fidelity,
+                n_shots=n_shots,
+                dist=dist,
+                inplace=True,
+            )
+            return best[1], hyb
         return best[1], best[2]
     
     # Build temporal incidence structure
@@ -907,7 +984,20 @@ def compute_cut(hdh_graph, k: int, cap, *,
             node_assignment[node] = partition_idx
     
     cost = _compute_cut_cost(hdh_graph, node_assignment)
-    
+
+    if hybrid_cut and _order is None:
+        hyb = apply_hybrid_cut(
+            hdh_graph,
+            partitions,
+            max_gamma_sq=max_gamma_sq,
+            cutting_mode=cutting_mode,
+            bell_fidelity=bell_fidelity,
+            n_shots=n_shots,
+            dist=dist,
+            inplace=True,
+        )
+        return partitions, hyb
+
     return partitions, cost
 
 # ------------------------------- Cost Evaluation Functions -------------------------------
@@ -1164,7 +1254,17 @@ def _kl_fallback_partition(G: nx.Graph, k: int) -> List[Set[str]]:
         parts.append(a | b)
     return parts
 
-def metis_telegate(hdh: "HDH", partitions: int, capacities: int) -> Tuple[List[Set[str]], int, bool, str]:
+def metis_telegate(
+    hdh: "HDH",
+    partitions: int,
+    capacities: int,
+    *,
+    hybrid_cut: bool = False,
+    max_gamma_sq: float = 100.0,
+    cutting_mode: str = "joint_locc",
+    bell_fidelity: Optional[float] = None,
+    n_shots: Optional[int] = None,
+):
     """Partition qubits with METIS on the telegate graph, then repair bins over
     capacity.
 
@@ -1190,6 +1290,11 @@ def metis_telegate(hdh: "HDH", partitions: int, capacities: int) -> Tuple[List[S
         >>> sorted(sorted(b) for b in bins), cut_cost, fits
         ([['q0', 'q1'], ['q2', 'q3']], 0, True)
     """
+    if hybrid_cut:
+        ok, reason = is_hybrid_cut_compatible(hdh)
+        if not ok:
+            raise ValueError(f"metis_telegate(hybrid_cut=True): {reason}")
+
     G: nx.Graph = telegate_hdh(hdh)
 
     used_metis = False
@@ -1211,6 +1316,17 @@ def metis_telegate(hdh: "HDH", partitions: int, capacities: int) -> Tuple[List[S
     sizes = _sizes(bins)
     respects_capacity = all(s <= capacities for s in sizes)
     method = "metis" if used_metis else "kl"
+    if hybrid_cut:
+        hyb = apply_hybrid_cut(
+            hdh,
+            bins,
+            max_gamma_sq=max_gamma_sq,
+            cutting_mode=cutting_mode,
+            bell_fidelity=bell_fidelity,
+            n_shots=n_shots,
+            inplace=True,
+        )
+        return bins, hyb, respects_capacity, method
     return bins, cut_cost, respects_capacity, method
 
 
@@ -1485,3 +1601,14 @@ def compute_parallelism_by_time(hdh_graph, partitions) -> Dict[str, float]:
     This function now calls `parallelism()` for backward compatibility.
     """
     return parallelism(hdh_graph, partitions)
+
+
+# Re-export hybrid entanglement + circuit-cutting utilities at module bottom
+# to avoid circular imports with hdh.passes.hybrid_cut.
+from .hybrid_cut import (  # noqa: E402,F401
+    HybridCutEdgeInfo,
+    HybridCutResult,
+    apply_hybrid_cut,
+    hybrid_knapsack_cutter,
+    is_hybrid_cut_compatible,
+)

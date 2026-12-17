@@ -116,6 +116,14 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.passes.cut.metis_telegate
 
+::: hdh.passes.hybrid_cut.is_hybrid_cut_compatible
+
+::: hdh.passes.hybrid_cut.apply_hybrid_cut
+
+::: hdh.passes.hybrid_cut.hybrid_knapsack_cutter
+
+::: hdh.passes.hybrid_cut.HybridCutResult
+
 ::: hdh.passes.cut.cost
 
 ## Communication Primitives
