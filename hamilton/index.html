@@ -359,13 +359,13 @@ placement = Partition(tuple(q // 4 for q in range(16)))  # qubits 0-3 on QPU 0, 
 qaoa = build_qaoa_parametric_ansatz(
     16, edges, p_layers=2, capacities=(4, 4, 4, 4), partition=placement)
 
-print(qaoa.total_pure_cat_ebits)  # 12: Bell pairs without cutting
+print(qaoa.total_pure_cat_ebits)  # 10: Bell pairs without cutting
 
 for angles in ([0.5, 0.4, 0.5, 0.4], [0.1, 0.4, 0.1, 0.4]):
     result = qaoa.reallocate_for_parameters(angles, max_gamma_sq=100)
-    print(result.remaining_cat_ebits)  # 4, then 0
+    print(result.remaining_cat_ebits)  # 3, then 0
 </code></pre>
-<p>The circuit has two angles per layer, and the first of each pair controls the interactions. With the larger value, 4 of the 12 Bell pairs are still needed. With the smaller one, every link is weak enough to cut.</p>
+<p>The circuit has two angles per layer, and the first of each pair controls the interactions. With the larger value, 3 of the 10 Bell pairs are still needed. With the smaller one, every link is weak enough to cut.</p>
 <p>For chemistry, <code>build_uccsd_fermionic_pool</code> and <code>run_distributed_adapt_vqe</code> do the same for UCCSD and ADAPT-VQE. The second can also take communication into account when choosing which operation to add next.</p>
 <hr />
 <h2 id="other-features">Other features</h2>
