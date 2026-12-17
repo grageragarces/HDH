@@ -16,10 +16,12 @@ from qiskit.circuit.library import (
     SGate, SdgGate, TGate, TdgGate,
     SXGate, SXdgGate,
     RXGate, RYGate, RZGate, U1Gate, U2Gate, U3Gate,
-    CXGate, CYGate, CZGate, CHGate,
+    CXGate, CYGate, CZGate, CHGate, ECRGate,
     SwapGate, iSwapGate,
-    CCXGate, CSGate, CSwapGate,
+    CCXGate, CSGate, CSdgGate, CSXGate, CSwapGate,
     PhaseGate, CPhaseGate, Reset,
+    RZZGate, RXXGate, RYYGate, RZXGate,
+    CRZGate, CRXGate, CRYGate,
 )
 import re
 
@@ -237,7 +239,10 @@ def _make_gate(name: str, params: Optional[List] = None):
         "cy":      CYGate(),
         "cz":      CZGate(),
         "ch":      CHGate(),
+        "ecr":     ECRGate(),
         "cs":      CSGate(),
+        "csdg":    CSdgGate(),
+        "csx":     CSXGate(),
         "swap":    SwapGate(),
         "iswap":   iSwapGate(),
         "ccx":     CCXGate(),
@@ -266,6 +271,14 @@ def _make_gate(name: str, params: Optional[List] = None):
         "u":      U3Gate(theta, phi, lam),
         "cp":     CPhaseGate(theta),
         "cphase": CPhaseGate(theta),
+        "cu1":    CPhaseGate(theta),
+        "rzz":    RZZGate(theta),
+        "rxx":    RXXGate(theta),
+        "ryy":    RYYGate(theta),
+        "rzx":    RZXGate(theta),
+        "crz":    CRZGate(theta),
+        "crx":    CRXGate(theta),
+        "cry":    CRYGate(theta),
     }
 
     if name in _PARAMETRIC:
@@ -343,7 +356,7 @@ def _check_is_circuit(hdh: HDH, action: str) -> None:
         )
 
 
-def _ordered_operations(hdh: HDH) -> List[_Operation]:
+def _ordered_operations(hdh: HDH, *, include_circuit_cuts: bool = False) -> List[_Operation]:
     """Recover the instructions of a circuit HDH in an order that can be executed.
 
     Timesteps alone don't give that order: a measurement shares its timestep
@@ -379,8 +392,14 @@ def _ordered_operations(hdh: HDH) -> List[_Operation]:
             continue
 
         # Classical edges of a conditional gate duplicate its quantum edge.
+        # Hybrid circuit-cut edges (hybrid_mode == "circuit_cut") are kept when requested.
         if hdh.hyperedge_types.get(edge, "q") == "c":
-            continue
+            is_hybrid_cut_edge = (
+                include_circuit_cuts
+                and hdh.edge_metadata.get(edge, {}).get("hybrid_mode") == "circuit_cut"
+            )
+            if not is_hybrid_cut_edge:
+                continue
 
         args = hdh.edge_args.get(edge)
         if args is None:

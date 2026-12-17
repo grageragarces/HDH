@@ -88,6 +88,14 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.converters.distributed_converter.Communication
 
+::: hdh.converters.hybrid_cut_circuits.to_hybrid_distributed_qiskit
+
+::: hdh.converters.hybrid_cut_circuits.HybridDistributedCircuits
+
+::: hdh.converters.hybrid_cut_circuits.to_hybrid_distributed_graphix
+
+::: hdh.converters.hybrid_cut_circuits.HybridDistributedPatterns
+
 ::: hdh.converters.qasm_converter.from_qasm
 
 ::: hdh.converters.cirq_converter.from_cirq

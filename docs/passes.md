@@ -476,6 +476,26 @@ ok, reason = is_hybrid_cut_compatible(w)
 assert not ok
 ```
 
+#### 4. End-to-end runnable hybrid circuits (`to_hybrid_distributed_qiskit` & `to_hybrid_distributed_graphix`)
+
+Once `hybrid_knapsack_cutter` or `apply_hybrid_cut` has marked weak cross-QPU edges as classical cuts (`hybrid_mode="circuit_cut"`), you can compile the hybrid HDH straight into runnable Qiskit circuits or Graphix MBQC patterns — using real Bell pairs only for kept links and exact local quasiprobability decompositions (QPD) for cut links:
+
+```python
+from hdh.converters import to_hybrid_distributed_qiskit
+from hdh.passes.cut import hybrid_knapsack_cutter
+
+# Compile hybrid Circuit HDH into runnable distributed Qiskit subcircuits
+res = hybrid_knapsack_cutter(c, k=2, cap=2, max_gamma_sq=10.0)
+runs = to_hybrid_distributed_qiskit(res, shots=10_000, basis="ZZZZ", seed=0)
+print(runs.bell_pairs, round(runs.gamma_sq, 2), len(runs.circuits))
+
+# Run each circuit on Qiskit Aer (optionally with noisy Bell links via runs.noise_models(...))
+# and reconstruct any Pauli expectation value:
+#   value, std_err = runs.expectation_value(counts, "ZZZZ")
+```
+
+For Graphix MBQC patterns (`from_graphix(pattern)`), `to_hybrid_distributed_graphix(res, shots=1000)` similarly emits runnable `DistributedPattern` objects where cut `E` (`CZ`) edges use zero Bell pairs via pure local `N/E/M/Z` gadgets. Pass `exact=True` to either converter to enumerate all deterministic QPD branches with exact signed weights.
+
 ---
 
 ### Structural Limits & When to Use Hybrid Cutting
