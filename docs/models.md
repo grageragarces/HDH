@@ -91,6 +91,8 @@ MBQC patterns consist of 4 types of operations [[5](https://arxiv.org/abs/0704.1
 
 * C: Corrections
 
+You can write, optimise and simulate these patterns with [Graphix](https://graphix.readthedocs.io), and map them directly to HDHs ([see how below](#graphix-patterns)).
+
 Intuitively, MBQC patterns can be thought of as large cluster states built from entangled nodes.
 The computation proceeds by measuring these nodes in sequence, where later measurement bases are adapted according to the outcomes of earlier ones.
 Measurement based patterns may look like this (taken from [6](https://arxiv.org/pdf/0807.4154)):
@@ -136,8 +138,94 @@ This is because a node in an MBQC pattern doesn't necessarily directly correspon
 For simplicity we have made it so in the example above, but feel free to name them something else.
 Note that if you do the visualize function may play some tricks on you depending on the version of the library you are working with.
 
+The angle of a measurement often depends on earlier outcomes. List those outcomes after the measured qubit, and the HDH will show that they have to be sent there:
+
+```python
+mbqc.add_operation("M", ["q1", "c0"], "c1")  # measure q1, at an angle that depends on c0
+```
+
 This is the corresponding motif to operation mapping table for the MBQC model:
-![mbqc](img/mbqtable.png){ width=500 }
+![mbqc](img/mbqtable.png){ width=300 }
+
+#### Graphix patterns
+
+``from_graphix`` turns a [Graphix](https://graphix.readthedocs.io) pattern into an HDH, and ``to_graphix`` turns it back.
+The examples below were run with Graphix 0.4.1, which needs Python 3.11 or later. To use the same version:
+
+```bash
+pip install 'hdh[graphix]' 'graphix==0.4.1'
+```
+
+Here is a small pattern, a rotation of one qubit, drawn first by Graphix and then as an HDH:
+
+```python
+from graphix import Circuit
+from graphix.pattern import DrawPatternAnnotations
+from hdh.converters import from_graphix
+from hdh.visualize import plot_hdh
+
+circuit = Circuit(1)
+circuit.rx(0, 0.25)  # Graphix angles are in units of π
+pattern = circuit.transpile().pattern
+
+pattern.draw(annotations=DrawPatternAnnotations.XZCorrections, filename="graphix_pattern.svg")
+
+hdh = from_graphix(pattern) # Generate HDH
+plot_hdh(hdh, save_path="graphix_hdh.svg") # Visualize HDH
+```
+
+| Drawn by Graphix | The same pattern as an HDH |
+|:---:|:---:|
+| [![The pattern drawn by Graphix](img/graphix_pattern.svg){ width=270 }](img/graphix_pattern.svg) | [![The same pattern as an HDH](img/graphix_hdh.svg){ width=430 }](img/graphix_hdh.svg) |
+
+Time runs from left to right in both (click a figure to see it at full size). Each part of the Graphix drawing has a counterpart in the HDH:
+
+| In the Graphix drawing | In the HDH |
+|---|---|
+| Nodes 0, 1 and 2 | Qubits ``q0``, ``q1`` and ``q2``, in black on rows 0, 1 and 2 |
+| Dashed lines (entanglement) | Black lines between two rows |
+| Measurements of nodes 0 and 1 | Outcomes ``c0`` and ``c1``, in orange |
+| Red arrow from 0 to 1 | ``c0`` to ``c1``: the second measurement depends on the first |
+| Red arrow from 1 to 2 | ``c1`` to ``x2``: an X correction on node 2 |
+| Green arrow from 0 to 2 | ``c0`` to ``z2``: a Z correction on node 2 |
+
+Once a pattern is an HDH, you can partition it across devices like any other:
+
+```python
+from graphix import Circuit
+from hdh.converters import from_graphix, to_graphix
+from hdh.passes.cut import compute_cut, cost
+
+circuit = Circuit(3)
+circuit.h(0)
+circuit.cnot(0, 1)
+circuit.cnot(1, 2)
+pattern = circuit.transpile().pattern
+
+hdh = from_graphix(pattern)
+partitions, _ = compute_cut(hdh, k=2, cap=6)
+cz_gates, outcomes = cost(hdh, partitions)
+print("CZ gates between devices:", cz_gates) # 2
+print("Steps that need an outcome from another device:", outcomes) # 1
+
+same_pattern = to_graphix(hdh) # Back to Graphix
+```
+
+``to_graphix`` also accepts the patterns HDH makes for [Hamiltonians](hamilton.md), so you can simulate or optimise them with Graphix:
+
+```python
+from graphix.states import BasicStates
+from hdh.converters import to_graphix
+from hdh.hamilton import HamiltonProc, compile_hamilton_dqc, emit_mbqc_trotter_step
+
+proc = HamiltonProc.from_pauli_list([("XX", 0.1), ("YY", 0.1), ("ZI", 0.2)])
+plan = compile_hamilton_dqc(proc, capacities=(1, 1))
+
+pattern = to_graphix(emit_mbqc_trotter_step(plan))
+state = pattern.simulate(input_state=BasicStates.ZERO)  # Graphix starts in |+> otherwise
+```
+
+An HDH you build by hand with the ``MBQC`` class can't be converted to Graphix, because it doesn't record measurement angles.
 
 
 ### Quantum walks 
@@ -258,7 +346,7 @@ This code generates HDH:
 ![qca](img/qca.svg){ width=600 }
 
 This is the corresponding motif to operation mapping table for the QCA model:
-![qca](img/qcatable.png){ width=250 }
+![qca](img/qcatable.png){ width=450 }
 
 # Built in Converters
 The library currently has converters from 
@@ -267,7 +355,8 @@ The library currently has converters from
 * [OpenQASM](https://openqasm.com), 
 * [Cirq](https://quantumai.google/cirq), 
 * [Amazon Braket SDK](https://docs.aws.amazon.com/braket/), 
-* and [PennyLane](https://pennylane.ai).
+* [PennyLane](https://pennylane.ai),
+* and [Graphix](https://graphix.readthedocs.io), for MBQC patterns ([see the examples above](#graphix-patterns)).
 
 These converters take in computations written in these languages/SDKs and transform them into relevant HDHs.
 They can be used as follows:

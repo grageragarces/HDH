@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `hdh.converters.from_graphix` turns a Graphix measurement pattern (MBQC) into an
+  HDH, and `to_graphix` turns it back (#45). `to_graphix` also accepts the patterns
+  from `hdh.hamilton.emit_mbqc_trotter_step`. They need the new `graphix` extra:
+  `pip install 'hdh[graphix]'`, on Python 3.11 or later.
+- `MBQC` measurements can depend on earlier outcomes: list them after the measured
+  qubit, as in `add_operation("M", ["q1", "c0"], "c1")`.
+
+### Fixed
+
+- The docs showed the MBQC and quantum cellular automata mapping tables the wrong
+  way round.
+
 ## 1.3.0
 
 `hdh.hamilton` now generates the circuits for cut links, needs fewer Bell pairs

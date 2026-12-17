@@ -11,6 +11,7 @@ _OPTIONAL = {
     "cirq": "hdh/converters/cirq_converter.py",
     "pennylane": "hdh/converters/pennylane_converter.py",
     "braket": "hdh/converters/braket_converter.py",
+    "graphix": "hdh/converters/graphix_converter.py",
 }
 
 # Scripts under tests/ that aren't test modules. Doctest collection would

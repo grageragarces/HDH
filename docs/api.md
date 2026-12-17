@@ -98,6 +98,10 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.converters.braket_converter.from_braket
 
+::: hdh.converters.graphix_converter.from_graphix
+
+::: hdh.converters.graphix_converter.to_graphix
+
 ## Partitioning
 
 ::: hdh.passes.cut.compute_cut
