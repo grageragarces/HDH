@@ -131,11 +131,35 @@ print(step.bell_pairs_consumed)   # 4
 
 The last column is the fidelity for one random starting state, without noise. On real hardware, noisy Bell pairs mean that more steps eventually make the result worse instead of better.
 
-> **Cut links are left out of the circuit.** You can pass your choice from step 3 as `emit_distributed_trotter_step(plan, level=4, allocation=choice)`. The circuit then uses fewer Bell pairs, but the cut links are missing from it. HDH tells you how many extra runs cutting would take, but does not generate the extra circuits that make up for the missing links. On its own, the circuit simulates a slightly different system.
->
-> For a circuit that is complete by itself, leave `allocation` out. To estimate what a run with cut links would give, use `simulate_noisy_hybrid_schedule`.
+This circuit uses Bell pairs for every link between the QPUs. Cutting the links you chose in step 3 takes a set of circuits instead of one, as the next step shows.
 
-### 5. Use it with the rest of HDH
+### 5. Run it with cut links
+
+`emit_cut_circuits` replaces every cut link with random operations that each QPU can do by itself. No single circuit gives the right answer any more, but their combined results do:
+
+```python
+from hdh.hamilton import emit_cut_circuits
+from qiskit_aer import AerSimulator  # pip install 'hdh[aer]'
+
+runs = emit_cut_circuits(plan, choice, shots=4000, level=4)
+print(runs.bell_pairs)  # 32 in each run, instead of 64
+
+simulator = AerSimulator()
+counts = [simulator.run(circuit, shots=shots).result().get_counts()
+          for circuit, shots in zip(runs.circuits, runs.shots)]
+
+value, error = runs.expectation_value(counts, "ZIII")
+print(f"{value:.2f} ± {error:.2f}")  # about -0.12 ± 0.03
+```
+
+`"ZIII"` asks for the average of a Z measurement on qubit 0. The circuit from step 4, with twice as many Bell pairs, also gives -0.12.
+
+- **Precision:** four times as many shots halve the error.
+- **Number of circuits:** the 4000 shots are spread over about 600 different circuits. Fewer steps or fewer cut links mean fewer circuits.
+- **Starting state and measurement:** the qubits start in zero and are measured in Z. To change that, pass a Qiskit circuit as `initial_state`, or a `basis` such as `"XXZZ"`.
+- **Simulator seeds:** if you set one, give each circuit a different random seed. With the same seed for all of them, the results are no longer independent, and the answer can be off by more than the error says.
+
+### 6. Use it with the rest of HDH
 
 The plan can also become an HDH, so that you can compare it with other partitions or plot it:
 
@@ -198,7 +222,8 @@ Most are described in the [API reference](api.md), and their results in [technic
 
 ## Limits to know about
 
-- **Cut links are not turned into circuits.** See the note in step 4.
+- **Cutting gives averages only.** With cut links you get expectation values, as in step 5, and not the individual measurement results of the whole system.
+- **Some functions leave cut links out.** `emit_distributed_trotter_step` and `emit_mbqc_trotter_step` also accept your choice from step 3 as `allocation`, but then the cut links are simply missing from the result. Use `emit_cut_circuits` to simulate the whole system.
 - **Very small strengths are dropped.** Strengths are rounded to a multiple of $2^{-16}$ (about 0.000015). For finer values, pass a larger `dyadic_bits` to `from_pauli_list`.
 - **Savings depend on the system.** Cutting helps most when the links between QPUs are weak. If every interaction is strong, expect little benefit from it.
 
@@ -235,7 +260,7 @@ Lifting compilation above Trotterization via `hdh.models.hamilton.HamiltonModel`
 
 ![Certified Hybrid Hamiltonian Compilation Pipeline inside HDH](img/hamilton/fig0_architecture_pipeline.svg)
 
-> **Scope of the hybrid lowering:** with an `allocation`, the Qiskit and MBQC emitters omit the cut blocks. The quasiprobability circuits that replace them are costed and simulated (`simulate_noisy_hybrid_schedule`), but not emitted. The exactness checks above apply to the pure-entanglement circuits.
+> **Scope of the hybrid lowering:** with an `allocation`, `emit_distributed_trotter_step` and `emit_mbqc_trotter_step` omit the cut blocks, and the exactness checks above apply to the pure-entanglement circuits. `emit_cut_circuits` emits the sampled quasiprobability circuits for Qiskit. It implements strictly-LO cutting (`cutting_mode="lo"`), with $\gamma_q(\theta) = 1 + 2^{q-1}|\sin 2\theta|$ per rotation. The joint LOCC modes are costed but not emitted. An allocation from a joint mode still runs, at the LO overhead.
 
 ### Compiler Options and Other Backends
 

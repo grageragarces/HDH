@@ -77,6 +77,7 @@ from .emitter import (
     emit_distributed_trotter_step,
     verify_emitted_trotter_step_unitary,
 )
+from .cut_circuits import CutCircuits, emit_cut_circuits
 from .mbqc_emitter import (
     EmittedMBQCPattern,
     emit_mbqc_trotter_step,
@@ -202,6 +203,8 @@ __all__ = [
     "compute_dqc_phase_diagram",
     "EmittedDistributedCircuit",
     "emit_distributed_trotter_step",
+    "CutCircuits",
+    "emit_cut_circuits",
     "verify_emitted_trotter_step_unitary",
     "EmittedMBQCPattern",
     "emit_mbqc_trotter_step",
