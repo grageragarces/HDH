@@ -367,6 +367,44 @@ def export_hdh_dag_dot(hdh: HDH) -> Tuple[str, List[NodeID]]:
     return "\n".join(lines) + "\n", ordered_nodes
 
 
+def export_hdh_dhgr(hdh: HDH) -> Tuple[str, List[NodeID]]:
+    """Export the directed causal hypergraph of any ``HDH`` in ``mlDHGP`` format.
+
+    Format (``DanielSeemaier/kahypar``, ``DHGP`` branch, ``KAHYPAR_ENABLE_DHGP``):
+        Header: ``<num_hyperedges> <num_hypernodes> 1 1`` (edge-weighted, directed).
+        Each hyperedge line: ``<weight> <num_heads> <head_1> ... <tail_1> ...``
+        with 1-indexed vertices, where heads are the output state nodes at the
+        edge's maximum timestep and tails are the earlier input state nodes.
+        Quantum hyperedges carry weight 10 and classical hyperedges weight 1.
+    """
+    ordered_nodes = sorted(hdh.nodes, key=lambda nid: (hdh.time_map.get(nid, 0), nid))
+    idx_of = {nid: i + 1 for i, nid in enumerate(ordered_nodes)}  # 1-indexed
+
+    edge_lines: List[str] = []
+    for edge in sorted(hdh.hyperedges, key=lambda e: tuple(sorted(e))):
+        pins = sorted(edge, key=lambda nid: (hdh.time_map.get(nid, 0), nid))
+        if len(pins) < 2:
+            continue
+        times = [hdh.time_map.get(nid, 0) for nid in pins]
+        max_t = max(times)
+        min_t = min(times)
+        if min_t < max_t:
+            heads = [idx_of[nid] for nid in pins if hdh.time_map.get(nid, 0) == max_t]
+            tails = [idx_of[nid] for nid in pins if hdh.time_map.get(nid, 0) < max_t]
+        else:
+            # Same-timestep pins: orient last pin as head and earlier pins as tails to stay acyclic.
+            heads = [idx_of[pins[-1]]]
+            tails = [idx_of[nid] for nid in pins[:-1]]
+        if not heads or not tails:
+            continue
+        weight = 10 if hdh.hyperedge_types.get(edge) == "q" else 1
+        pin_str = " ".join(str(v) for v in (heads + tails))
+        edge_lines.append(f"{weight} {len(heads)} {pin_str}")
+
+    header = f"{len(edge_lines)} {len(ordered_nodes)} 1 1"
+    return "\n".join([header] + edge_lines) + "\n", ordered_nodes
+
+
 def hdh_to_qiskit_circuit(
     hdh: HDH,
     *,

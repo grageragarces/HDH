@@ -32,6 +32,7 @@ from .schema import (
     audit_partition_capacity,
     ensure_circuit_hdh,
     export_hdh_dag_dot,
+    export_hdh_dhgr,
     export_hgr,
     extract_qubit_interaction_graph,
     qubit_assignment_to_hdh_partitions,
@@ -260,6 +261,36 @@ def run_pytket_dqc_annealing(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
 
 
 # ---------------------------------------------------------------------------
+# 8b. MSRG/Q-DICE — Boundary-aware distributed routing (isolated env)
+# ---------------------------------------------------------------------------
+
+def run_qdice_pymetis(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    ensure_circuit_hdh(hdh, "qdice_pymetis")
+    py = resolve_isolated_env_python("qdice")
+    if py is None:
+        raise RuntimeError(
+            "MSRG/Q-DICE isolated environment not found. Run `bash benchmarks/external/qdice/setup.sh`."
+        )
+    worker = resolve_worker_script("qdice")
+    payload, _ = build_circuit_worker_payload(
+        hdh,
+        spec,
+        variant="pymetis",
+        strip_measurements=True,
+    )
+    mapping, used_placer = _initial_qubit_mapping(hdh, spec, "pymetis")
+    payload["qubit_node_mapping"] = mapping
+    payload["initial_placer"] = used_placer
+    payload["num_iterations"] = 6
+    return run_isolated_worker(
+        python_exe=py,
+        worker_script=worker,
+        payload=payload,
+        timeout_s=spec.timeout_s,
+    )
+
+
+# ---------------------------------------------------------------------------
 # 9. dagP (GT-TDAlab/dagP, LGPL-3.0) — Native HDH Acyclic DAG Partitioner
 # ---------------------------------------------------------------------------
 
@@ -403,7 +434,179 @@ def run_dagp_acyclic(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
 
 
 # ---------------------------------------------------------------------------
-# 10. User-Supplied hMETIS Binary Adapter (non-commercial binary, never bundled)
+# 10. mlDHGP (DanielSeemaier/kahypar DHGP branch, GPLv3) — Directed Acyclic Hypergraphs
+# ---------------------------------------------------------------------------
+
+def _resolve_mldhgp_binary() -> Optional[Path]:
+    override = os.environ.get("HDH_MLDHGP_BIN")
+    if override:
+        p = Path(override)
+        return p if p.is_file() else None
+    default_bin = resolve_worker_script("mldhgp", "src_upstream/build/kahypar/application/KaHyPar")
+    return default_bin if default_bin.is_file() else None
+
+
+def _resolve_mldhgp_config() -> Optional[Path]:
+    override = os.environ.get("HDH_MLDHGP_CONFIG")
+    if override:
+        p = Path(override)
+        return p if p.is_file() else None
+    default_cfg = resolve_worker_script("mldhgp", "src_upstream/config/km1_dhgp.ini")
+    return default_cfg if default_cfg.is_file() else None
+
+
+def _check_mldhgp_bin() -> Tuple[bool, str]:
+    bin_path = _resolve_mldhgp_binary()
+    cfg_path = _resolve_mldhgp_config()
+    if bin_path is not None and cfg_path is not None:
+        return True, f"mlDHGP ready ({bin_path})"
+    return (
+        False,
+        "mlDHGP binary not built. Run `bash benchmarks/external/mldhgp/setup.sh` "
+        "or set HDH_MLDHGP_BIN and HDH_MLDHGP_CONFIG.",
+    )
+
+
+def run_mldhgp_acyclic(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    bin_path = _resolve_mldhgp_binary()
+    cfg_path = _resolve_mldhgp_config()
+    if bin_path is None or cfg_path is None:
+        raise RuntimeError(
+            "mlDHGP binary/config not found. Run `bash benchmarks/external/mldhgp/setup.sh`."
+        )
+
+    caps = spec.normalised_caps()
+    dhgr_text, ordered_nodes = export_hdh_dhgr(hdh)
+    n_nodes = len(ordered_nodes)
+    k = spec.k
+    n_edges = int(dhgr_text.splitlines()[0].split()[0])
+
+    caveats = [
+        "mlDHGP (DanielSeemaier/kahypar DHGP, GPLv3 external CLI) partitions HDH's "
+        "multi-head/multi-tail directed hyperedges with an acyclic quotient graph, "
+        "balancing HDH node counts rather than hard logical-qubit capacities."
+    ]
+    if spec.dist is not None:
+        caveats.append("mlDHGP does not use network distance matrix `dist`.")
+
+    if n_nodes == 0 or k == 1 or n_edges == 0:
+        partitions = [set(ordered_nodes)] + [set() for _ in range(k - 1)]
+        elapsed = 0.0
+    else:
+        with tempfile.TemporaryDirectory(prefix="hdh_mldhgp_") as td:
+            dhgr_path = Path(td) / "hdh.dhgr"
+            dhgr_path.write_text(dhgr_text, encoding="utf-8")
+            # Keep upstream km1_dhgp.ini's coarsening (`ml_style`), `acyclic_topord`
+            # initial partitioning, and `acyclic_twoway_fm`/`acyclic_kway_fm`
+            # refinement, switching legacy `mode=acyclic` to `mode=direct` and
+            # scaling contraction limit for smaller HDHs.
+            ct = min(160, max(10, n_nodes // max(1, 4 * k)))
+            ini_text = (
+                cfg_path.read_text(encoding="utf-8")
+                .replace("mode=acyclic", "mode=direct")
+                .replace("c-t=160", f"c-t={ct}")
+                .replace("i-c-t=150", f"i-c-t={ct}")
+            )
+            ini_path = Path(td) / "km1_dhgp.ini"
+            ini_path.write_text(ini_text, encoding="utf-8")
+            cmd = [
+                str(bin_path),
+                "-h",
+                str(dhgr_path),
+                "-k",
+                str(k),
+                "-e",
+                "0.05",
+                "-o",
+                "km1",
+                "-m",
+                "direct",
+                "-p",
+                str(ini_path),
+                "--seed",
+                str(int(spec.seed)),
+                "-w",
+                "1",
+                "-q",
+                "1",
+            ]
+            t0 = time.perf_counter()
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=spec.timeout_s,
+                check=False,
+            )
+            elapsed = time.perf_counter() - t0
+
+            part_files = sorted(Path(td).glob("hdh.dhgr.part*.KaHyPar"))
+            if proc.returncode != 0 or not part_files:
+                raise RuntimeError(
+                    f"mlDHGP failed (rc={proc.returncode}).\n"
+                    f"STDOUT: {proc.stdout[-500:]}\nSTDERR: {proc.stderr[-500:]}"
+                )
+            raw_parts = [
+                int(line.strip())
+                for line in part_files[0].read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+
+        if len(raw_parts) != n_nodes:
+            raise RuntimeError(
+                f"mlDHGP returned {len(raw_parts)} assignments for {n_nodes} HDH nodes."
+            )
+        if any(p < 0 or p >= k for p in raw_parts):
+            raise RuntimeError(
+                f"mlDHGP left unassigned vertices (min={min(raw_parts)}, max={max(raw_parts)})."
+            )
+        partitions = [set() for _ in range(k)]
+        for nid, p_val in zip(ordered_nodes, raw_parts):
+            partitions[p_val].add(nid)
+
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+    if overflow > 0:
+        caveats.append(f"Violated per-QPU qubit caps {caps} by {overflow} total qubit slots (used={used}).")
+
+    ver = "GPLv3"
+    upstream_dir = bin_path.parents[3]
+    if (upstream_dir / ".git").exists():
+        try:
+            sha = subprocess.check_output(
+                ["git", "-C", str(upstream_dir), "rev-parse", "--short", "HEAD"],
+                text=True,
+            ).strip()
+            ver = f"git-{sha}"
+        except Exception:
+            pass
+
+    return ComparisonResult(
+        backend="mldhgp_acyclic",
+        display_name="mlDHGP (directed hypergraph)",
+        version=ver,
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=True,
+        feasible=ok,
+        ebits=q_cost,
+        primitive_breakdown={"hdh_quantum_cut": q_cost, "hdh_classical_cut": c_cost},
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=False,
+        topology_aware=False,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=caveats,
+        metadata={"n_dhgr_nodes": n_nodes, "n_dhgr_edges": n_edges},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 11. User-Supplied hMETIS Binary Adapter (non-commercial binary, never bundled)
 # ---------------------------------------------------------------------------
 
 def _check_hmetis_bin() -> Tuple[bool, str]:
@@ -566,6 +769,18 @@ def register_isolated_adapters() -> None:
     )
     register_cutter(
         CutterSpec(
+            name="qdice_pymetis",
+            display_name="Q-DICE (PyMetis + routing)",
+            category=CutterCategory.DQC_ENTANGLEMENT.value,
+            ran_on_hdh=False,
+            isolated_env=True,
+            description="MSRG/Q-DICE (arXiv:2606.11340) boundary-aware distributed layout & routing over stitched QPUs.",
+            runner=run_qdice_pymetis,
+            availability=lambda: _check_isolated_env("qdice"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
             name="dagp_acyclic",
             display_name="dagP (acyclic DAG)",
             category=CutterCategory.HDH_NATIVE.value,
@@ -574,6 +789,18 @@ def register_isolated_adapters() -> None:
             description="Multilevel acyclic DAG partitioner (GT-TDAlab/dagP, LGPL-3.0) over HDH causal DAG across all models.",
             runner=run_dagp_acyclic,
             availability=_check_dagp_bin,
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="mldhgp_acyclic",
+            display_name="mlDHGP (directed hypergraph)",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=True,
+            description="Multilevel directed acyclic hypergraph partitioner (DanielSeemaier/kahypar DHGP, GPLv3 external CLI).",
+            runner=run_mldhgp_acyclic,
+            availability=_check_mldhgp_bin,
         )
     )
     register_cutter(

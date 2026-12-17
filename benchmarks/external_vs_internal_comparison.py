@@ -280,6 +280,8 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
         "autocomm_sequential": "AutoComm (seq)",
         "pytket_dqc_annealing": "pytket-dqc",
         "dagp_acyclic": "dagP (acyclic)",
+        "mldhgp_acyclic": "mlDHGP (directed)",
+        "qdice_pymetis": "Q-DICE (routing)",
     }
     # Deterministic per-backend label offsets (dx, dy, ha) to prevent collisions
     custom_offsets = {
@@ -294,6 +296,8 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
         "pytket_dqc_annealing": (-8, -14, "right"),
         "exact_ilp": (-10, 12, "right"),
         "disqco_mlfm": (-8, 12, "right"),
+        "qdice_pymetis": (-10, 10, "right"),
+        "mldhgp_acyclic": (10, 12, "left"),
     }
     for r, rt_ms, eb in zip(feas_ent, rt_all, eb_all):
         short = short_names.get(r["backend"], r["display_name"])
