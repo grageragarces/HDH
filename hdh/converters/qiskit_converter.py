@@ -294,7 +294,7 @@ def _check_is_circuit(hdh: HDH, action: str) -> None:
         )
 
 
-def _ordered_operations(hdh: HDH) -> List[_Operation]:
+def _ordered_operations(hdh: HDH, *, include_circuit_cuts: bool = False) -> List[_Operation]:
     """Recover the instructions of a circuit HDH in an order that can be executed.
 
     Timesteps alone don't give that order: a measurement shares its timestep
@@ -330,8 +330,14 @@ def _ordered_operations(hdh: HDH) -> List[_Operation]:
             continue
 
         # Classical edges of a conditional gate duplicate its quantum edge.
+        # Hybrid circuit-cut edges (hybrid_mode == "circuit_cut") are kept when requested.
         if hdh.hyperedge_types.get(edge, "q") == "c":
-            continue
+            is_hybrid_cut_edge = (
+                include_circuit_cuts
+                and hdh.edge_metadata.get(edge, {}).get("hybrid_mode") == "circuit_cut"
+            )
+            if not is_hybrid_cut_edge:
+                continue
 
         args = hdh.edge_args.get(edge)
         if args is None:
