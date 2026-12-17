@@ -543,9 +543,9 @@ If you don't need to partition, you can convert an HDH straight back. Which conv
 | A Hamiltonian | The functions in the [Hamiltonian guide](hamilton.md) |
 | The ``MBQC``, ``QW`` or ``QCA`` classes | Not possible yet |
 
-HDHs from the last three classes can't be converted because they don't record the angles or gates. For circuits, any SDK works in between: you can import from Cirq and convert back to Qiskit, for example.
+HDHs from the ``MBQC``, ``QW`` and ``QCA`` classes can't be converted because they don't record the angles or gates.
 
-Here is the Qiskit version:
+Here is an example with Qiskit:
 
 ```python
 from qiskit import QuantumCircuit
@@ -560,7 +560,22 @@ qc_reconstructed = to_qiskit(hdh)
 print(qc_reconstructed.draw())
 ```
 
-Gate parameters (angles for ``rx``, ``ry``, ``rz`` etc.) are stored on the HDH by ``from_qiskit`` and restored by ``to_qiskit``. An HDH built by hand without parameters reconstructs them as 0.
+**Which gates come back?** All of Qiskit's standard gates, with their angles. If you build a circuit by hand and leave out an angle, it is set to 0 and you get a warning.
+
+Gates that you define yourself, or from a matrix, give an error, because an HDH only stores the name, angles and qubits of each gate. Break them into standard gates first:
+
+```python
+from qiskit import QuantumCircuit
+from hdh.converters import from_qiskit, to_qiskit
+
+qc = QuantumCircuit(2)
+qc.unitary([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], [0, 1])
+
+hdh = from_qiskit(qc.decompose()) # without decompose(), to_qiskit gives an error
+print(to_qiskit(hdh).draw())
+```
+
+**Can I change SDK on the way?** Between Qiskit and PennyLane, yes: import with ``from_pennylane`` and convert back with ``to_qiskit``, or the other way round. A gate that the other SDK doesn't have gives an error. Don't do this with Cirq or Braket yet, because importing from them loses the angles of gates ([#108](https://github.com/grageragarces/HDH/issues/108)). Partitioning those HDHs works normally.
 
 If you use a circuit converter on an HDH that isn't of a circuit, you get an error that names the first step it can't convert.
 
