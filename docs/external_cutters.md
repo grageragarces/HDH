@@ -28,6 +28,7 @@ This separation ensures fair, apples-to-apples comparisons on circuit workloads 
 | `kaminpar` | KaMinPar | HDH Native | Yes | Tier 1 (`kaminpar`) | Yes | No | Parallel deep multilevel graph partitioner with exact max block weights |
 | `exact_ilp` | SciPy / HiGHS MILP | HDH Native | Yes | Tier 1 (`scipy`) | Yes | No | License-free exact static qubit-level hypergraph min-cut |
 | `dagp_acyclic` | `dagP` (`rMLGP`, LGPL-3.0) | HDH Native | Yes | Tier 2 (`benchmarks/external/dagp`) | No | No | Multilevel acyclic DAG partitioner over HDH causal DAG (balances DAG nodes; qubit overflow audited) |
+| `mldhgp_acyclic` | `mlDHGP` (`DHGP`, GPLv3) | HDH Native | Yes | Tier 2 (`benchmarks/external/mldhgp`) | No | No | Multilevel directed acyclic hypergraph partitioner (`export_hdh_dhgr`, external GPLv3 CLI; balances nodes) |
 | `hmetis_cli` | hMETIS binary | HDH Native | Yes | External binary (`HDH_HMETIS_BIN`) | No | No | User-supplied non-commercial binary via `.hgr` export (never bundled) |
 | `disqco_mlfm` | DISQCO MLFM | DQC Entanglement | No (circuit) | Tier 2 (`benchmarks/external/disqco`) | Yes | Yes | Isolated `qiskit==1.2.4` env; temporal hypergraph multilevel FM |
 | `disqco_fgp_roee` | DISQCO FGP-rOEE | DQC Entanglement | No (circuit) | Tier 2 (`benchmarks/external/disqco`) | Yes | No | Isolated `qiskit==1.2.4` env; Baker et al. FGP-rOEE |
@@ -39,6 +40,7 @@ This separation ensures fair, apples-to-apples comparisons on circuit workloads 
 | `memq_dqc_interaction_static` | memQ DQC (`interaction_static`) | DQC Entanglement | No (circuit) | Tier 2 (`benchmarks/external/memq_dqc`) | No | Yes | Isolated `qiskit>=2.3` env; static interaction partitioner |
 | `qevedo_hqa` | Qevedo HQA | DQC Entanglement | No (circuit) | Tier 1 (`qevedo`) | No | Yes | Rust+Python Hungarian Qubit Assignment (*IEEE CAL* 2023) |
 | `qevedo_fgp_roee` | Qevedo FGP-rOEE | DQC Entanglement | No (circuit) | Tier 1 (`qevedo`) | No | Yes | Rust+Python FGP-rOEE |
+| `qdice_pymetis` | MSRG Q-DICE | DQC Entanglement | No (circuit) | Tier 2 (`benchmarks/external/qdice`) | Yes | Yes | Boundary-aware distributed layout & SWAP routing over stitched QPUs (reports physical nonlocal 2Q gates) |
 | `qiskit_addon_cutting` | Qiskit Addon Cutting | Circuit Cutting ($\Gamma^2$) | No (circuit) | Tier 1 (`qiskit-cutting`) | No | No | IBM automated wire & gate cutting (`find_cuts`) |
 | `qcut_fiqci` | FiQCI QCut | Circuit Cutting ($\Gamma^2$) | No (circuit) | Tier 1 (`qcut`) | Yes | No | CSC/FiQCI gate & resetless wire cutting |
 | `qdislib` | Qdislib (BSC) | Circuit Cutting ($\Gamma^2$) | No (circuit) | Tier 1 (`qdislib`) | No | No | BSC distributed wire & gate cutting (`find_cut`) |
@@ -76,6 +78,8 @@ bash benchmarks/external/autocomm/setup.sh
 bash benchmarks/external/memq_dqc/setup.sh
 bash benchmarks/external/pytket_dqc/setup.sh   # requires system Graphviz headers (e.g. `brew install graphviz`)
 bash benchmarks/external/dagp/setup.sh         # compiles GT-TDAlab/dagP rMLGP with scons + clang
+bash benchmarks/external/mldhgp/setup.sh       # compiles DanielSeemaier/kahypar (DHGP, GPLv3) via cmake + minimal Boost
+bash benchmarks/external/qdice/setup.sh        # installs MSRG/Q-DICE isolated environment
 ```
 
 You can also point any isolated environment to a custom Python path via `HDH_EXT_ENV_<NAME>` (for example, `HDH_EXT_ENV_DISQCO=/path/to/venv/bin/python`).
