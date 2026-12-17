@@ -52,6 +52,10 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.hamilton.parametric_ansatz.ParametricDistributedAnsatz
 
+::: hdh.hamilton.parametric_ansatz.koenig_bipartite_mvc
+
+::: hdh.hamilton.parametric_ansatz.optimize_dense_qaoa_partition
+
 ::: hdh.hamilton.parametric_ansatz.build_qaoa_parametric_ansatz
 
 ::: hdh.hamilton.parametric_ansatz.run_distributed_adapt_vqe

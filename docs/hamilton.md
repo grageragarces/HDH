@@ -208,7 +208,7 @@ q_ebits, n_cut = hdh_cut_cost(g, psets)
 assert int(round(q_ebits)) == snap.remaining_cat_ebits
 ```
 
-On localized 8q $\mathrm{H}_4$ (`2×4` QPUs, 14 iterations), `run_distributed_adapt_vqe(..., comm_penalty=3.0)` beats standard ADAPT-VQE in **both** energy accuracy (`1.34 mHa` chemical accuracy vs. `17.47 mHa`) and communication (`22 → 8` pure Cat-ebits, dropping to **`0` Bell pairs** at $\Gamma^2 = 10.0$ under Joint-LOCC), while cutting 16q–32q multi-QPU MaxCut QAOA communication by **`90.3–94.2%`** vs. naive CNOTs.
+On localized 8q $\mathrm{H}_4$ (`2×4` QPUs, 14 iterations), `run_distributed_adapt_vqe(..., comm_penalty=3.0)` beats standard ADAPT-VQE in **both** energy accuracy (`1.34 mHa` chemical accuracy vs. `17.47 mHa`) and communication (`22 → 8` pure Cat-ebits, dropping to **`0` Bell pairs** at $\Gamma^2 = 10.0$ under Joint-LOCC). For QAOA, `build_qaoa_parametric_ansatz` combines exact **König Bipartite Minimum Vertex Cover** Cat-burst anchors (up to `−19.4%` extra pure Bell-pair savings on scale-free hub graphs vs. 1-sided anchors), **complement-aware partitioning**, and **Pairwise / Binary-Tree / Star Hamming-Weight Cat Compression** (`H_G = (w/4) Z_tot^2 - H_{G_bar}`, slashing complete-graph $K_{100}$ `10×10` layers from `9,000` naive CNOTs / `450` König MVC down to **`36` Bell pairs** with zero cutting overhead), plus angle-aware Joint-LOCC cutting (`−90.3%` to `−100%` on weighted clustered MaxCut).
 
 ---
 
