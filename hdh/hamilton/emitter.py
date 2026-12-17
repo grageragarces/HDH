@@ -11,8 +11,8 @@ to concrete, executable distributed quantum circuits (Qiskit QuantumCircuit / Op
     local rotations + U^dagger (2 or 3 TeleGate CNOTs, 0 internal Trotter error).
   - Symplectic commuting cliques -> exact locality-first Clifford U synthesized by
     `synthesize_diagonalizing_clifford` + diagonal Cat-bursts + U^dagger.
-  - Quasiprobabilistically cut blocks -> exact strictly-LO per-QPU circuit fragments
-    (ZERO cross-QPU gates, ZERO Bell pairs!) sampling Theorem 5's q-party channels.
+  - Quasiprobabilistically cut blocks -> see `hdh.hamilton.cut_circuits`, which replaces
+    them with randomly sampled local operations.
 
 Also provides a deferred-measurement / exact statevector verification mode (`verify_emitted_unitary`)
 confirming that the emitted distributed Cat-entangler circuit implements the exact target
@@ -33,7 +33,7 @@ from .dyadic import Dyadic
 from .pauli import CliffordGate, HamiltonProc, PauliString
 from .distributed import Partition
 from .compiler import CompiledBlock, CompiledPlan
-from .symplectic import synthesize_diagonalizing_clifford
+from .symplectic import _diagonal_cat_bursts, synthesize_diagonalizing_clifford
 from .hybrid import HybridAllocation, q_party_pauli_cut_gamma
 
 
@@ -278,6 +278,8 @@ def _emit_cat_burst_block(
     first_p = block.terms[0][1]
     qpus = part.spanned_qpus(first_p)
     assert len(qpus) == 2, f"Cat-burst expects 2 QPUs, got {qpus}"
+    if any(part.spanned_qpus(p) != qpus for _, p in block.terms):
+        raise ValueError("The terms of a Cat-burst must all span the same two QPUs")
     q0, q1 = qpus[0], qpus[1]
 
     def side_sig(p: PauliString, qpu_id: int) -> Tuple[Tuple[int, str], ...]:
@@ -452,40 +454,16 @@ def _emit_symplectic_clique_block(
             qc, data_reg, part, g, bell_counter, stats, anc_a, anc_b, creg, dynamic_feedforward
         )
 
-    # Emit diagonal terms grouped by Cat-bursts (exactly matching diag.diag_cat_ebits!)
-    # Group cross-cut diagonal terms by anchor side on 2 QPUs
-    rem_cross: List[Tuple[Dyadic, PauliString]] = []
+    # The diagonal terms all commute, so they can be grouped freely into Cat-bursts.
     for c, p in diag.diag_terms:
-        if c.is_zero():
-            continue
-        if part.is_local_pauli(p):
+        if not c.is_zero() and part.is_local_pauli(p):
             _emit_local_pauli_rotation(qc, data_reg, p, c.to_float() * scale, stats)
-        else:
-            rem_cross.append((c, p))
 
-    # Batch 2-QPU diagonal terms by shared anchor (same greedy burst rule as compiler/symplectic)
-    used = [False] * len(rem_cross)
-    two_qpu_indices = [i for i, (_, p) in enumerate(rem_cross) if len(part.spanned_qpus(p)) == 2]
-    while True:
-        # Count anchor buckets among unused 2-QPU terms
-        buckets: Dict[Tuple[int, Tuple[Tuple[int, str], ...]], List[int]] = {}
-        for i in two_qpu_indices:
-            if used[i]:
-                continue
-            p = rem_cross[i][1]
-            q0, q1 = part.spanned_qpus(p)
-            for q_id in (q0, q1):
-                sig = tuple((q, p.paulis[q]) for q in p.support() if part.assignment[q] == q_id)
-                buckets.setdefault((q_id, sig), []).append(i)
-        if not buckets:
-            break
-        best_key = max(buckets, key=lambda k: len(buckets[k]))
-        idxs = buckets[best_key]
-        for i in idxs:
-            used[i] = True
+    bursts, rest = _diagonal_cat_bursts(diag.diag_terms, part)
+    for idxs in bursts:
         sub_block = CompiledBlock(
             kind="cat_burst",
-            terms=[rem_cross[i] for i in idxs],
+            terms=[diag.diag_terms[i] for i in idxs],
             cat_ebits=1,
             cnot_ebits=2 * len(idxs),
         )
@@ -493,12 +471,12 @@ def _emit_symplectic_clique_block(
             qc, data_reg, part, sub_block, scale, anc_a, anc_b, creg, dynamic_feedforward, stats
         )
 
-    for i, (c, p) in enumerate(rem_cross):
-        if not used[i]:
-            _emit_multi_qpu_term_cat(
-                qc, data_reg, part, p, c.to_float() * scale,
-                anc_a, anc_b, creg, dynamic_feedforward, stats
-            )
+    for i in rest:
+        c, p = diag.diag_terms[i]
+        _emit_multi_qpu_term_cat(
+            qc, data_reg, part, p, c.to_float() * scale,
+            anc_a, anc_b, creg, dynamic_feedforward, stats
+        )
 
     for g in u_gates:
         _emit_clifford_gate_telegate(
@@ -594,6 +572,44 @@ def _emit_bell_merged_block(
         stats["local_1q"] += 3
 
 
+def _emit_block(
+    qc: QuantumCircuit,
+    data_reg: QuantumRegister,
+    part: Partition,
+    block: CompiledBlock,
+    scale: float,
+    anc_a: QuantumRegister,
+    anc_b: QuantumRegister,
+    creg: Optional[ClassicalRegister],
+    dynamic_feedforward: bool,
+    stats: Dict[str, int],
+) -> None:
+    """Emit one block of a plan, using Bell pairs for its links between QPUs."""
+    if block.kind == "local":
+        for c, p in reversed(block.terms):
+            if not c.is_zero():
+                _emit_local_pauli_rotation(qc, data_reg, p, c.to_float() * scale, stats)
+    elif block.kind == "cat_burst":
+        _emit_cat_burst_block(
+            qc, data_reg, part, block, scale, anc_a, anc_b, creg, dynamic_feedforward, stats
+        )
+    elif block.kind == "bell_merged":
+        _emit_bell_merged_block(
+            qc, data_reg, part, block, scale, anc_a, anc_b, creg, dynamic_feedforward, stats
+        )
+    elif block.kind == "symplectic_clique":
+        _emit_symplectic_clique_block(
+            qc, data_reg, part, block, scale, anc_a, anc_b, creg, dynamic_feedforward, stats
+        )
+    else:
+        for c, p in reversed(block.terms):
+            if not c.is_zero():
+                _emit_multi_qpu_term_cat(
+                    qc, data_reg, part, p, c.to_float() * scale,
+                    anc_a, anc_b, creg, dynamic_feedforward, stats
+                )
+
+
 def emit_distributed_trotter_step(
     plan: CompiledPlan,
     level: int = 0,
@@ -604,8 +620,8 @@ def emit_distributed_trotter_step(
     into a concrete, executable distributed Qiskit QuantumCircuit.
 
     - If `allocation` is provided, blocks in `allocation.cut_block_indices` are omitted, so the
-      circuit alone does not implement the full step. The QPD circuits that would replace them
-      are not emitted; `simulate_noisy_hybrid_schedule` estimates the result of a hybrid run.
+      circuit alone does not implement the full step. Use `emit_cut_circuits` for circuits that
+      account for them.
     - If `dynamic_feedforward=True`, emits real hardware mid-circuit `measure` + `if_test` + `reset`
       (exportable to OpenQASM 3).
     - If `dynamic_feedforward=False`, emits the exact deferred-measurement unitary equivalent
@@ -637,29 +653,9 @@ def emit_distributed_trotter_step(
         block = plan.blocks[b_idx]
         if b_idx in cut_set:
             continue
-        if block.kind == "local":
-            for c, p in reversed(block.terms):
-                if not c.is_zero():
-                    _emit_local_pauli_rotation(qc, data_reg, p, c.to_float() * scale, stats)
-        elif block.kind == "cat_burst":
-            _emit_cat_burst_block(
-                qc, data_reg, part, block, scale, anc_a, anc_b, creg, dynamic_feedforward, stats
-            )
-        elif block.kind == "bell_merged":
-            _emit_bell_merged_block(
-                qc, data_reg, part, block, scale, anc_a, anc_b, creg, dynamic_feedforward, stats
-            )
-        elif block.kind == "symplectic_clique":
-            _emit_symplectic_clique_block(
-                qc, data_reg, part, block, scale, anc_a, anc_b, creg, dynamic_feedforward, stats
-            )
-        else:
-            for c, p in reversed(block.terms):
-                if not c.is_zero():
-                    _emit_multi_qpu_term_cat(
-                        qc, data_reg, part, p, c.to_float() * scale,
-                        anc_a, anc_b, creg, dynamic_feedforward, stats
-                    )
+        _emit_block(
+            qc, data_reg, part, block, scale, anc_a, anc_b, creg, dynamic_feedforward, stats
+        )
 
     return EmittedDistributedCircuit(
         circuit=qc,

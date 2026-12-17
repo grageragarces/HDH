@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from qiskit import qasm3
@@ -82,6 +84,57 @@ class TestQiskitDistributedEmitter:
         assert v["state_l2_error"] < 1e-12
         assert abs(v["ancilla_zero_prob"] - 1.0) < 1e-12
         assert v["emitted_bell_pairs"] == v["predicted_cat_ebits"]
+
+    @pytest.mark.parametrize(
+        "terms,assignment",
+        [
+            ([(-0.15, "XXX"), (0.2, "ZZX")], (0, 1, 2)),
+            ([(-0.15, "ZZX"), (-0.05, "ZXZ")], (0, 1, 2)),
+            ([(0.06, "XIYZ"), (0.04, "XIZX"), (0.03, "YIZZ")], (0, 1, 1, 2)),
+        ],
+    )
+    def test_clique_terms_sharing_an_anchor_across_different_qpu_pairs(self, terms, assignment):
+        # Diagonalizing these leaves terms such as IZZ and ZIZ, which share a qubit but reach
+        # different QPUs, so one Bell pair cannot serve both.
+        plan = compile_hamilton_dqc(
+            HamiltonProc.from_pauli_list([(p, c) for c, p in terms]),
+            capacities=tuple(assignment.count(q) for q in sorted(set(assignment))),
+            partition=Partition(assignment),
+            optimize_bch=False,
+        )
+        assert [b.kind for b in plan.blocks] == ["symplectic_clique"]
+        v = verify_emitted_trotter_step_unitary(plan, level=1)
+        assert v["state_l2_error"] < 1e-12
+        assert abs(v["ancilla_zero_prob"] - 1.0) < 1e-12
+        assert v["emitted_bell_pairs"] == v["predicted_cat_ebits"]
+
+    def test_random_hamiltonians_on_three_qpus_are_emitted_exactly(self):
+        rng = np.random.default_rng(7)
+        cliques = 0
+        for _ in range(60):
+            terms = {"".join(rng.choice(list("XYZ"), 3)): float(rng.uniform(0.03, 0.2)) for _ in range(4)}
+            plan = compile_hamilton_dqc(
+                HamiltonProc.from_pauli_list(list(terms.items())),
+                capacities=(1, 1, 1),
+                partition=Partition((0, 1, 2)),
+                optimize_bch=False,
+            )
+            cliques += any(b.kind == "symplectic_clique" for b in plan.blocks)
+            v = verify_emitted_trotter_step_unitary(plan, level=1)
+            assert v["state_l2_error"] < 1e-10, terms
+            assert v["emitted_bell_pairs"] == v["predicted_cat_ebits"], terms
+        assert cliques >= 20
+
+    def test_cat_burst_must_span_one_pair_of_qpus(self):
+        plan = compile_hamilton_dqc(
+            HamiltonProc.from_pauli_list([("IZZ", 0.1), ("ZIZ", 0.1)]),
+            capacities=(1, 1, 1),
+            partition=Partition((0, 1, 2)),
+            optimize_bch=False,
+        )
+        merged = replace(plan.blocks[0], terms=[t for b in plan.blocks for t in b.terms])
+        with pytest.raises(ValueError, match="same two QPUs"):
+            emit_distributed_trotter_step(replace(plan, blocks=[merged]))
 
     def test_hybrid_dynamic_feedforward_openqasm3_export(self):
         proc = HamiltonProc(
