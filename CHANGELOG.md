@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
+
+`hdh.hamilton` now generates the circuits for cut links, needs fewer Bell pairs
+for QAOA, and no longer produces wrong circuits or incomplete MBQC patterns.
+
+**Upgrading:** two fixes below affect results from 1.1.0 and 1.2.0. If you ran
+circuits from `emit_distributed_trotter_step` on three or more QPUs, or used
+patterns from `emit_mbqc_trotter_step`, generate them again. Partitions and QAOA
+Bell-pair counts can also differ from 1.2.0.
 
 ### Added
 
@@ -8,6 +16,22 @@
   between QPUs, and combines their results into expectation values. Until now
   HDH only estimated what cutting would cost, and
   `emit_distributed_trotter_step(allocation=...)` leaves the cut links out.
+- `EmittedMBQCPattern.simulate` runs a measurement pattern, and
+  `verify_emitted_mbqc_trotter_step` compares it with the exact result.
+- `build_qaoa_parametric_ansatz` has two new options: `anchor_strategy`, for how
+  interactions share Bell pairs, and `dense_compression`, for graphs where most
+  nodes are connected (#91).
+- `hdh.hamilton.koenig_bipartite_mvc` finds the smallest set of qubits that covers
+  all interactions between two QPUs, and `optimize_dense_qaoa_partition` places a
+  QAOA graph on QPUs (#91).
+
+### Changed
+
+- `build_qaoa_parametric_ansatz` uses fewer Bell pairs by default (#91). On 160
+  random graphs the total fell by 15% for a given partition, and by 20% when HDH
+  chose the partition. A single graph can need slightly more, when HDH chooses the
+  partition or when links are cut. With your own partition,
+  `anchor_strategy="one_side", dense_compression="none"` gives the counts of 1.2.0.
 
 ### Fixed
 
@@ -17,12 +41,11 @@
   was left out. Plans, their Bell-pair counts and circuits for two QPUs were
   correct. If you generated circuits for three or more QPUs with 1.1.0 or 1.2.0,
   generate them again.
-- `hdh.hamilton.emit_mbqc_trotter_step` now gives a complete pattern. Before, it had
-  the right number of links between QPUs but could not be run: measurement angles
-  were missing, `level` was ignored, X and Y were treated as Z, and blocks were in
-  reverse order. `commands` on the result holds the full pattern, `simulate()` runs
-  it and `verify_emitted_mbqc_trotter_step` compares it with the exact result.
-  Patterns now use more qubits and measurements within each QPU.
+- `hdh.hamilton.emit_mbqc_trotter_step` now gives a complete pattern, in `commands`
+  on the result. Before, it had the right number of links between QPUs but could not
+  be run: measurement angles were missing, `level` was ignored, X and Y were treated
+  as Z, and blocks were in reverse order. Patterns now use more qubits and
+  measurements within each QPU.
 - The partitioners (`compute_cut`, `kahypar_cutter`, `kahypar_cutter_nodebalanced`
   and `metis_telegate`) give the same partition every time for the same input.
   Ties used to depend on Python's hash seed, so a result could change between
