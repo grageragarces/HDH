@@ -36,7 +36,17 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.hamilton.emitter.emit_distributed_trotter_step
 
+::: hdh.hamilton.cut_circuits.emit_cut_circuits
+
+::: hdh.hamilton.cut_circuits.CutCircuits
+
 ::: hdh.hamilton.mbqc_emitter.emit_mbqc_trotter_step
+
+::: hdh.hamilton.mbqc_emitter.EmittedMBQCPattern
+
+::: hdh.hamilton.mbqc_emitter.MBQCCommand
+
+::: hdh.hamilton.mbqc_emitter.verify_emitted_mbqc_trotter_step
 
 ::: hdh.hamilton.rus.evaluate_plan_rus_vs_cat_vs_hybrid
 
