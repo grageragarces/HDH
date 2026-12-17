@@ -251,6 +251,16 @@ class TestUnsupportedInput:
         with pytest.raises(ValueError, match="none of the partitions"):
             to_distributed_qiskit(from_qiskit(qc), _wires([0]))
 
+    @pytest.mark.parametrize("partitions, name", [
+        ([{"q0", "q1"}, {"q1"}], "q1"),
+        ([{"q0_t0", "q0_t1", "q1"}, {"q0_t1"}], "q0_t1"),
+    ])
+    def test_a_qubit_on_two_devices_is_rejected(self, partitions, name):
+        qc = QuantumCircuit(2)
+        qc.cx(0, 1)
+        with pytest.raises(ValueError, match=f"'{name}' is in partitions 0 and 1"):
+            to_distributed_qiskit(from_qiskit(qc), partitions)
+
     def test_unknown_gate_is_rejected_rather_than_skipped(self):
         c = Circuit()
         c.add_instruction("mystery", [0, 1])

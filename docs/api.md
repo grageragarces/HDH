@@ -102,6 +102,10 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.converters.graphix_converter.to_graphix
 
+::: hdh.converters.graphix_converter.to_distributed_graphix
+
+::: hdh.converters.graphix_converter.DistributedPattern
+
 ## Partitioning
 
 ::: hdh.passes.cut.compute_cut

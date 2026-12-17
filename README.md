@@ -49,6 +49,7 @@ It provides a unified structure that makes it easier to:
   - Symbolic Hamiltonians (`HamiltonModel` & `hdh.hamilton` — certified hybrid distributed compilation, Qiskit/OpenQASM 3 + native MBQC lowering, circuits for cut links, and Adaptive RUS)
 - Partitioning of HDHs across devices of equal or different sizes, and evaluation of the partitions
 - Conversion of partitioned circuits into runnable distributed Qiskit circuits, with noisy simulation of the links between devices
+- Conversion of partitioned Graphix patterns into runnable distributed ones
 
 ---
 

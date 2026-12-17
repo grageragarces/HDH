@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `hdh.converters.to_distributed_graphix` turns a partitioned HDH of a Graphix pattern
+  into one runnable Graphix pattern (#94). Links between devices go through shared
+  entangled pairs, and qubits that change device are teleported. The result says which
+  device runs each step, how many pairs it uses and which outcomes are sent.
+
+### Fixed
+
+- `to_distributed_qiskit` gives an error if a qubit is in more than one partition. It
+  used to pick the last one without saying so.
+
 ## 1.4.0
 
 HDH can now convert measurement patterns to and from

@@ -211,6 +211,45 @@ print("Steps that need an outcome from another device:", outcomes) # 1
 same_pattern = to_graphix(hdh) # Back to Graphix
 ```
 
+``to_distributed_graphix`` then turns the partitioned HDH into one Graphix pattern that runs across those devices. Here it is on the small pattern from before, with nodes 0 and 1 on device A and node 2 on device B:
+
+```python
+from graphix import Circuit
+from hdh.converters import from_graphix, to_distributed_graphix
+
+circuit = Circuit(1)
+circuit.rx(0, 0.25)
+pattern = circuit.transpile().pattern
+
+hdh = from_graphix(pattern)
+partitions = [{"q0", "q1"}, {"q2"}] # or the ones from compute_cut
+distributed = to_distributed_graphix(hdh, partitions)
+
+print("Entangled pairs shared between devices:", distributed.ebits) # 1
+print("Measurement outcomes sent between devices:", distributed.classical_bits) # 4
+state = distributed.pattern.simulate() # Same result as the original pattern
+
+# Draw both, with the device next to each node's number
+labels = {node: f"{node}{'AB'[device]}" for node, device in distributed.device_of.items()}
+before = {node: labels[node] for node in (0, 1, 2)}
+pattern.draw(
+    annotations=None, node_labels=before, filename="graphix_before.svg"
+)
+distributed.pattern.draw(
+    annotations=None, node_labels=labels, filename="graphix_distributed.svg"
+)
+```
+
+| The original pattern | Split across devices A and B |
+|:---:|:---:|
+| [![The original pattern, with nodes 0 and 1 on device A and node 2 on device B](img/graphix_before.svg){ width=300 }](img/graphix_before.svg) | [![The distributed pattern, with nodes 3 and 4 between nodes 1 and 2](img/graphix_distributed.svg){ width=400 }](img/graphix_distributed.svg) |
+
+Nodes 1 and 2 are on different devices, so they can't be entangled directly. Nodes 3 and 4, in blue, do it for them: they are an entangled pair shared by the two devices, and the only link between A and B. Measuring them leaves nodes 1 and 2 entangled, once each device has told the other its outcome. Those are 2 of the 4 outcomes sent. The other 2 are the outcomes of nodes 0 and 1, which the corrections on node 2 need.
+
+If the partition moves a qubit from one device to another, it is teleported there, which also takes one shared pair and two outcomes. ``distributed.communications`` lists every transfer.
+
+If you use Graphix's ``remove_pauli_measurements`` to shrink a pattern, do it before ``from_graphix``. On the distributed pattern it would remove the shared pairs, and entangle qubits on different devices directly.
+
 ``to_graphix`` also accepts the patterns HDH makes for [Hamiltonians](hamilton.md), so you can simulate or optimise them with Graphix:
 
 ```python
