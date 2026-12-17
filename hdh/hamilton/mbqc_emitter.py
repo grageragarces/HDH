@@ -1,45 +1,82 @@
-"""Extension 2: Distributed MBQC Phase-Gadget Graph-State Emitter for `hdh.models.mbqc.MBQC`.
+"""Lowers compiled Hamiltonian blocks to measurement-based (MBQC) patterns.
 
-Lowers compiled Hamiltonian blocks (local terms, 2-QPU Cat-bursts, symplectic commuting
-cliques, and multi-QPU terms) directly into pure Measurement-Based Quantum Computing (MBQC)
-graph-state patterns (N/E/M/C operations) compatible with:
-  - `hdh.models.mbqc.MBQC` (native `hdh==1.0.0` MBQC model -> `build_hdh()` -> `hdh.passes.cut.cost`),
-  - Quantum Hamlets (arXiv:2603.06387) distributed graph-state cut-rank / cross-QPU CZ accounting.
+`emit_mbqc_trotter_step` turns one Trotter step of a plan into N/E/M/C commands: prepare a
+qubit in |+>, entangle two with CZ, measure one, and correct others depending on the outcome.
+The result also comes as an `hdh.models.mbqc.MBQC` pattern, so `build_hdh()` and
+`hdh.passes.cut.cost` count its links between QPUs.
 
-Key graph-state identity (verified to < 1e-14 by `verify_mbqc_phase_gadget_exact`):
-  1. Single k-local phase gadget exp(-i*theta * Z_{q_1}...Z_{q_k}):
-     Prepare 1 ancilla a in |+>, apply CZ(q_j, a) for all j, measure a in the YZ(theta) basis
-     {|psi_0(theta)> = cos(theta)|0> + i*sin(theta)|1>, |psi_1(theta)> = i*sin(theta)|0> + cos(theta)|1>}.
-     Outcome s=0 yields exp(-i*theta Z_S)|psi>; outcome s=1 yields (Z_S) exp(-i*theta Z_S)|psi>,
-     corrected deterministically by classical Pauli-Z byproduct C(Z_S)!
-  2. Distributed 2-QPU Cat-Burst (m terms sharing anchor signature S_A on QPU A):
-     Compute anchor parity onto local hub h_A, apply ONE cross-QPU graph edge CZ(h_A, h_B)
-     to remote ancilla h_B on QPU B, measure h_A in X (outcome s):
-       |x>_A |+>_hA |+>_hB --CZ(A,hA) CZ(hA,hB)--> measure h_A in X -> |x>_A |x ^ s>_hB!
-     Attach all m phase-gadget ancillas a_1..a_m LOCALLY on QPU B to h_B + their QPU B qubits,
-     measure a_j in YZ((-1)^s * theta_j), and close by measuring h_B in X (Z byproduct on S_A)!
-     Total cross-QPU graph-state CZ edges = STRICTLY 1 for the entire m-term burst!
+Four building blocks make up every pattern. Each gives the same state for all measurement
+outcomes, thanks to its correction (written for outcome 1):
+
+  1. Rotation exp(-i*theta * Z...Z): CZ a new qubit to each wire and measure it in the YZ plane
+     at angle 2*theta. Correction: Z on those wires.
+  2. J(alpha) = H * diag(1, e^{i*alpha}): CZ a new qubit to the wire and measure the old one in
+     the XY plane at angle -alpha. The state moves to the new qubit. Correction: X on it.
+     Every single-qubit Clifford is a product of these.
+  3. Opening a link: qubit `a` collects the parity of some wires on one QPU, one CZ joins it to
+     qubit `b` on another QPU, and `a` is measured in X. Then `b` holds a copy of the parity.
+     Correction: X on `b`. This is the only step that uses a CZ between QPUs.
+  4. Closing a link: measure `b` in X. Correction: Z on the wires it was copied from.
+
+Counting CZs between QPUs follows Quantum Hamlets (arXiv:2603.06387).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import math
 import numpy as np
 
 from hdh.models.mbqc import MBQC
 from hdh.hdh import HDH
 
-from .pauli import HamiltonProc, PauliString
+from .dyadic import Dyadic
+from .pauli import CliffordGate, PauliString
 from .distributed import Partition
 from .compiler import CompiledBlock, CompiledPlan
+from .emitter import _cat_burst_anchor
 from .hybrid import HybridAllocation
+from .symplectic import _diagonal_cat_bursts, synthesize_diagonalizing_clifford
+
+
+@dataclass(frozen=True)
+class MBQCCommand:
+    """One command of a pattern.
+
+    Attributes:
+        kind: ``"N"`` prepares ``wires[0]`` in |+>, ``"E"`` applies CZ to two wires, ``"M"``
+            measures ``wires[0]`` and discards it, and ``"C"`` applies ``pauli`` to every wire
+            if the measurement ``outcome`` was 1.
+        wires: The qubits it acts on.
+        outcome: Label of the measurement result (``"M"`` writes it, ``"C"`` reads it).
+        plane: ``"XY"`` or ``"YZ"``, for ``"M"``.
+        angle: Direction of outcome 0 on the Bloch sphere, for ``"M"``. It points along
+            cos(angle) X + sin(angle) Y in the XY plane, and cos(angle) Z + sin(angle) Y in
+            the YZ plane.
+        pauli: ``"X"`` or ``"Z"``, for ``"C"``.
+    """
+
+    kind: str
+    wires: Tuple[str, ...]
+    outcome: str = ""
+    plane: str = ""
+    angle: float = 0.0
+    pauli: str = ""
 
 
 @dataclass
 class EmittedMBQCPattern:
-    """Native `hdh.models.mbqc.MBQC` pattern plus distributed graph-state metrics."""
+    """A measurement pattern for one Trotter step, with counts of what it uses.
+
+    Attributes:
+        mbqc: The pattern as an `MBQC` model, for `build_hdh()`. It records which qubits each
+            command uses, but not angles or corrections.
+        commands: The full pattern, ready to run. The state it acts on starts on `input_wires`.
+        input_wires: Wire of each qubit at the start.
+        output_wires: Wire of each qubit at the end. Measurements move qubits to new wires.
+        wire_qpu_map: The QPU that holds each wire.
+    """
 
     mbqc: MBQC
     wire_qpu_map: Dict[str, int]
@@ -50,30 +87,276 @@ class EmittedMBQCPattern:
     measurements: int
     classical_corrections: int
     cut_blocks_omitted: int
+    commands: List[MBQCCommand] = field(default_factory=list)
+    input_wires: Tuple[str, ...] = ()
+    output_wires: Tuple[str, ...] = ()
+
+    def simulate(
+        self, initial_state: Optional[np.ndarray] = None, seed: Optional[int] = None
+    ) -> np.ndarray:
+        """Run the pattern on a statevector, with random measurement outcomes.
+
+        The outcomes don't change the result, apart from a global phase.
+
+        Args:
+            initial_state: The 2**n amplitudes to start from, with qubit 0 as the most
+                significant bit. Defaults to |0...0>.
+            seed: Makes the measurement outcomes reproducible.
+
+        Returns:
+            The final state, in the same qubit order.
+        """
+        rng = np.random.default_rng(seed)
+        return self._run(initial_state, lambda p_one: int(rng.random() < p_one))
+
+    def _run(
+        self, initial_state: Optional[np.ndarray], choose: Callable[[float], int]
+    ) -> np.ndarray:
+        """Run the pattern; `choose` picks each outcome, given the probability of a 1."""
+        n = self.n_data_qubits
+        if initial_state is None:
+            state = np.zeros(1 << n, dtype=complex)
+            state[0] = 1.0
+        else:
+            state = np.array(initial_state, dtype=complex)
+            if state.shape != (1 << n,):
+                raise ValueError(f"The initial state must have {1 << n} amplitudes")
+        state = state.reshape((2,) * n)
+        live = list(self.input_wires)  # the wire on each axis of `state`
+        results: Dict[str, int] = {}
+
+        def ones(*wires: str) -> Tuple[object, ...]:
+            return tuple(1 if w in wires else slice(None) for w in live)
+
+        for command in self.commands:
+            wires = command.wires
+            if command.kind == "N":
+                state = np.multiply.outer(state, np.full(2, math.sqrt(0.5)))
+                live.append(wires[0])
+            elif command.kind == "E":
+                state[ones(*wires)] *= -1
+            elif command.kind == "M":
+                axis = live.index(wires[0])
+                branches = [
+                    np.tensordot(state, vector.conj(), axes=([axis], [0]))
+                    for vector in _measurement_basis(command.plane, command.angle)
+                ]
+                weights = [float(np.sum(np.abs(b) ** 2)) for b in branches]
+                result = choose(weights[1] / sum(weights))
+                state = branches[result] / math.sqrt(weights[result])
+                live.pop(axis)
+                results[command.outcome] = result
+            elif results[command.outcome]:
+                for w in wires:
+                    if command.pauli == "X":
+                        state = np.flip(state, axis=live.index(w)).copy()
+                    else:
+                        state[ones(w)] *= -1
+        return state.transpose([live.index(w) for w in self.output_wires]).reshape(-1)
 
 
-def _emit_local_gadget_mbqc(
-    mbqc: MBQC,
-    wire_qpu: Dict[str, int],
-    supp_wires: Sequence[str],
-    qpu_id: int,
-    anc_idx: List[int],
-    stats: Dict[str, int],
-) -> None:
-    """Emit one intra-QPU phase gadget (1 ancilla, |supp| local CZs, 1 M, 1 C)."""
-    a = f"anc_{anc_idx[0]}"
-    m = f"m_{anc_idx[0]}"
-    anc_idx[0] += 1
-    wire_qpu[a] = qpu_id
-    mbqc.add_operation("N", [], a)
-    stats["ancillas"] += 1
-    for w in supp_wires:
-        mbqc.add_operation("E", [w, a], a)
-        stats["local_cz"] += 1
-    mbqc.add_operation("M", [a], m)
-    stats["meas"] += 1
-    mbqc.add_operation("C", [m], f"corr_{m}")
-    stats["corr"] += 1
+def _measurement_basis(plane: str, angle: float) -> Tuple[np.ndarray, np.ndarray]:
+    """The states for outcomes 0 and 1 (see `MBQCCommand.angle`)."""
+    if plane == "XY":
+        phase = np.exp(1j * angle)
+        return np.array([1, phase]) / math.sqrt(2), np.array([1, -phase]) / math.sqrt(2)
+    cos, sin = math.cos(angle / 2), math.sin(angle / 2)
+    return np.array([cos, 1j * sin]), np.array([1j * sin, cos])
+
+
+class _PatternBuilder:
+    """Records commands, keeping track of the wire each data qubit is on."""
+
+    def __init__(self, part: Partition, n_qubits: int) -> None:
+        self.part = part
+        self.mbqc = MBQC()
+        self.commands: List[MBQCCommand] = []
+        self.data = [f"q{q}" for q in range(n_qubits)]
+        self.wire_qpu = {w: part.assignment[q] for q, w in enumerate(self.data)}
+        for w in self.data:
+            self.mbqc.add_operation("N", [], w)
+        self.stats = {"ancillas": 0, "local_cz": 0, "cross_cz": 0, "meas": 0, "corr": 0}
+
+    # --- The four commands ---
+
+    def prepare(self, name: str, qpu: int) -> str:
+        wire = f"{name}_{self.stats['ancillas']}"
+        self.stats["ancillas"] += 1
+        self.wire_qpu[wire] = qpu
+        self.mbqc.add_operation("N", [], wire)
+        self.commands.append(MBQCCommand("N", (wire,)))
+        return wire
+
+    def entangle(self, a: str, b: str) -> None:
+        self.mbqc.add_operation("E", [a, b], b)
+        self.commands.append(MBQCCommand("E", (a, b)))
+        same_qpu = self.wire_qpu[a] == self.wire_qpu[b]
+        self.stats["local_cz" if same_qpu else "cross_cz"] += 1
+
+    def measure(
+        self, wire: str, plane: str, angle: float, pauli: str, targets: Sequence[str]
+    ) -> None:
+        """Measure `wire`, then apply `pauli` to `targets` if the outcome is 1."""
+        outcome = f"m_{wire}"
+        self.mbqc.add_operation("M", [wire], outcome)
+        self.mbqc.add_operation("C", [outcome], f"corr_{outcome}")
+        self.commands.append(MBQCCommand("M", (wire,), outcome, plane, angle))
+        self.commands.append(MBQCCommand("C", tuple(targets), outcome, pauli=pauli))
+        self.stats["meas"] += 1
+        self.stats["corr"] += 1
+
+    # --- The four building blocks ---
+
+    def rotate(self, wires: Sequence[str], theta: float) -> None:
+        """Apply exp(-i*theta * Z...Z) to wires on one QPU."""
+        ancilla = self.prepare("anc", self.wire_qpu[wires[0]])
+        for w in wires:
+            self.entangle(w, ancilla)
+        self.measure(ancilla, "YZ", 2 * theta, "Z", wires)
+
+    def j(self, q: int, alpha: float = 0.0) -> None:
+        """Apply H * diag(1, e^{i*alpha}) to data qubit `q`."""
+        old, new = self.data[q], self.prepare(f"q{q}", self.part.assignment[q])
+        self.entangle(old, new)
+        self.measure(old, "XY", -alpha, "X", [new])
+        self.data[q] = new
+
+    def open_link(self, qubits: Sequence[int], qpu: int) -> str:
+        """Copy the parity of `qubits` to a new qubit on `qpu`, using one CZ between QPUs."""
+        near = self.prepare("linkA", self.part.assignment[qubits[0]])
+        for q in qubits:
+            self.entangle(self.data[q], near)
+        far = self.prepare("linkB", qpu)
+        self.entangle(near, far)
+        self.measure(near, "XY", 0.0, "X", [far])
+        return far
+
+    def close_link(self, far: str, qubits: Sequence[int]) -> None:
+        self.measure(far, "XY", 0.0, "Z", [self.data[q] for q in qubits])
+
+    # --- Gates and blocks made from them ---
+
+    def to_z(self, qubits: Sequence[int], p: PauliString) -> None:
+        """Turn each qubit so that its Pauli in `p` becomes Z."""
+        for q in qubits:
+            if p.paulis[q] == "X":
+                self.j(q)
+            elif p.paulis[q] == "Y":
+                self.j(q, -math.pi / 2)
+
+    def from_z(self, qubits: Sequence[int], p: PauliString) -> None:
+        """Undo `to_z`. J(-pi/2) maps Y to Z, Z to X and X to Y, so two more complete the cycle."""
+        for q in qubits:
+            if p.paulis[q] == "X":
+                self.j(q)
+            elif p.paulis[q] == "Y":
+                self.j(q, -math.pi / 2)
+                self.j(q, -math.pi / 2)
+
+    def clifford(self, gate: CliffordGate) -> None:
+        if gate.kind == "H":
+            self.j(gate.qubits[0])
+        elif gate.kind in ("S", "SDG"):
+            self.j(gate.qubits[0], math.pi / 2 if gate.kind == "S" else -math.pi / 2)
+            self.j(gate.qubits[0])
+        elif gate.kind == "CX":
+            control, target = gate.qubits
+            qpu = self.part.assignment[target]
+            self.j(target)
+            if self.part.assignment[control] == qpu:
+                self.entangle(self.data[control], self.data[target])
+            else:
+                copy = self.open_link([control], qpu)
+                self.entangle(copy, self.data[target])
+                self.close_link(copy, [control])
+            self.j(target)
+        else:
+            raise ValueError(f"Unsupported CliffordGate kind: {gate.kind}")
+
+    def pauli_rotation(self, p: PauliString, theta: float) -> None:
+        """Apply exp(-i*theta * P), with one link from each QPU to the last one."""
+        support = list(p.support())
+        if not support:
+            return
+        self.to_z(support, p)
+        *others, hub = self.part.spanned_qpus(p)
+        on = {qpu: [q for q in support if self.part.assignment[q] == qpu] for qpu in (*others, hub)}
+        copies = [self.open_link(on[qpu], hub) for qpu in others]
+        self.rotate(copies + [self.data[q] for q in on[hub]], theta)
+        for qpu, copy in zip(others, copies):
+            self.close_link(copy, on[qpu])
+        self.from_z(support, p)
+
+    def cat_burst(self, terms: Sequence[Tuple[Dyadic, PauliString]], scale: float) -> None:
+        """Apply rotations that act identically on one QPU, sharing one link."""
+        anchors, remote = _cat_burst_anchor(terms, self.part)
+        self.to_z(anchors, terms[0][1])
+        copy = self.open_link(anchors, remote)
+        for c, p in reversed(terms):
+            if c.is_zero():
+                continue
+            qubits = [q for q in p.support() if self.part.assignment[q] == remote]
+            self.to_z(qubits, p)
+            self.rotate([copy] + [self.data[q] for q in qubits], _theta(c, scale))
+            self.from_z(qubits, p)
+        self.close_link(copy, anchors)
+        self.from_z(anchors, terms[0][1])
+
+    def commuting_clique(self, terms: Sequence[Tuple[Dyadic, PauliString]], scale: float) -> None:
+        """Apply commuting rotations by turning them all into Z rotations first."""
+        diagonal = synthesize_diagonalizing_clifford(terms, self.part)
+        for gate in reversed(diagonal.u_circuit):
+            self.clifford(gate.dagger())
+        bursts, rest = _diagonal_cat_bursts(diagonal.diag_terms, self.part)
+        for idxs in bursts:
+            self.cat_burst([diagonal.diag_terms[i] for i in idxs], scale)
+        local = [i for i, (_, p) in enumerate(diagonal.diag_terms) if self.part.is_local_pauli(p)]
+        for i in local + rest:
+            c, p = diagonal.diag_terms[i]
+            if not c.is_zero():
+                self.pauli_rotation(p, _theta(c, scale))
+        for gate in diagonal.u_circuit:
+            self.clifford(gate)
+
+    def bell_merged(self, terms: Sequence[Tuple[Dyadic, PauliString]], scale: float) -> None:
+        """Apply XX, YY and ZZ rotations on one pair of qubits.
+
+        In the basis used here XX acts as Z on the first qubit, YY as Z on the second and ZZ as
+        -ZZ, so only ZZ still needs a link. The general method would also need one for YY.
+        """
+        a, b = terms[0][1].support()
+        for q in (a, b):  # H S H
+            self.j(q)
+            self.j(q, math.pi / 2)
+        self.clifford(CliffordGate("CX", (a, b)))
+        self.j(a)
+        for c, p in terms:
+            on, sign = {"X": ((a,), 1), "Y": ((b,), 1), "Z": ((a, b), -1)}[p.paulis[a]]
+            if not c.is_zero():
+                image = "".join("Z" if q in on else "I" for q in range(len(self.data)))
+                self.pauli_rotation(PauliString(image), sign * _theta(c, scale))
+        self.j(a)
+        self.clifford(CliffordGate("CX", (a, b)))
+        for q in (a, b):  # the inverse of H S H
+            self.j(q)
+            self.j(q, -math.pi / 2)
+
+    def block(self, block: CompiledBlock, scale: float) -> None:
+        if block.kind == "cat_burst":
+            self.cat_burst(block.terms, scale)
+        elif block.kind == "bell_merged":
+            self.bell_merged(block.terms, scale)
+        elif block.kind == "symplectic_clique":
+            self.commuting_clique(block.terms, scale)
+        else:
+            for c, p in reversed(block.terms):
+                if not c.is_zero():
+                    self.pauli_rotation(p, _theta(c, scale))
+
+
+def _theta(c: Dyadic, scale: float) -> float:
+    """Angle of the rotation exp(-2*pi*i * c*scale * P), written as exp(-i*theta * P)."""
+    return 2.0 * math.pi * c.to_float() * scale
 
 
 def emit_mbqc_trotter_step(
@@ -81,183 +364,84 @@ def emit_mbqc_trotter_step(
     level: int = 0,
     allocation: Optional[HybridAllocation] = None,
 ) -> EmittedMBQCPattern:
-    """Lower ONE Trotter step of a compiled plan into a native
-    `hdh.models.mbqc.MBQC` graph-state pattern!
+    """Turn one Trotter step of a plan into a measurement-based (MBQC) pattern.
 
-    Note: Single-qubit Pauli basis rotations (X/Y -> Z) are absorbed into local graph-state
-    measurement planes / local Clifford frames without adding cross-QPU CZ edges.
-    Each 2-QPU Cat-burst consumes STRICTLY 1 cross-QPU CZ graph-state edge for all terms in
-    the burst; each k-QPU term consumes (k-1) cross-QPU CZ edges; cut blocks in `allocation`
-    consume 0 cross-QPU CZ edges.
+    `commands` on the result is the full pattern, with measurement angles and corrections, and
+    `simulate` runs it. `mbqc` is the same pattern as an `MBQC` model, for partitioning and
+    counting cuts. The pattern uses one CZ between QPUs for every Bell pair in the plan.
+
+    Args:
+        plan: The compiled plan.
+        level: Use one of 2**level Trotter steps.
+        allocation: Leave out the blocks this allocation cuts, so the pattern alone doesn't
+            implement the full step.
+
+    Examples:
+        >>> from hdh.hamilton import HamiltonProc, compile_hamilton_dqc
+        >>> proc = HamiltonProc.from_pauli_list([("XX", 0.1), ("ZI", 0.2)])
+        >>> plan = compile_hamilton_dqc(proc, capacities=(1, 1))
+        >>> pattern = emit_mbqc_trotter_step(plan)
+        >>> pattern.cross_qpu_cz_edges == plan.cat_ebits_per_step == 1
+        True
+        >>> exact = plan.scheduled_proc.trotter_step_unitary(0)[:, 0]
+        >>> bool(abs(abs(exact.conj() @ pattern.simulate(seed=1)) - 1) < 1e-12)
+        True
     """
     n_q = plan.scheduled_proc.n_qubits
-    part = plan.partition
+    scale = 1.0 / float(1 << level)
     cut_set = set(allocation.cut_block_indices) if allocation is not None else set()
 
-    mbqc = MBQC()
-    wire_qpu: Dict[str, int] = {f"q{q}": part.assignment[q] for q in range(n_q)}
-    for q in range(n_q):
-        mbqc.add_operation("N", [], f"q{q}")
-
-    anc_idx = [0]
-    stats = {
-        "ancillas": 0,
-        "local_cz": 0,
-        "cross_cz": 0,
-        "meas": 0,
-        "corr": 0,
-    }
-
-    for b_idx, block in enumerate(plan.blocks):
-        if b_idx in cut_set:
-            continue
-        if block.kind == "local":
-            for c, p in block.terms:
-                if c.is_zero():
-                    continue
-                supp = list(p.support())
-                if not supp:
-                    continue
-                qpu_id = part.assignment[supp[0]]
-                _emit_local_gadget_mbqc(
-                    mbqc, wire_qpu, [f"q{q}" for q in supp], qpu_id, anc_idx, stats
-                )
-        elif block.kind == "cat_burst":
-            # Distributed MBQC graph-state Cat-burst: STRICTLY 1 cross-QPU CZ edge!
-            first_p = block.terms[0][1]
-            q0, q1 = part.spanned_qpus(first_p)
-
-            def side_sig(p: PauliString, qpu_id: int) -> Tuple[Tuple[int, str], ...]:
-                return tuple((q, p.paulis[q]) for q in p.support() if part.assignment[q] == qpu_id)
-
-            s0 = {side_sig(p, q0) for _, p in block.terms}
-            if len(s0) == 1:
-                anc_qpu, rem_qpu, anc_sig = q0, q1, next(iter(s0))
-            else:
-                anc_qpu, rem_qpu = q1, q0
-                anc_sig = side_sig(first_p, q1)
-
-            # 1. Local anchor parity hub h_a on anc_qpu + remote copy hub h_b on rem_qpu
-            h_a = f"hubA_{anc_idx[0]}"
-            h_b = f"hubB_{anc_idx[0]}"
-            m_a = f"mA_{anc_idx[0]}"
-            m_b = f"mB_{anc_idx[0]}"
-            anc_idx[0] += 1
-            wire_qpu[h_a] = anc_qpu
-            wire_qpu[h_b] = rem_qpu
-            mbqc.add_operation("N", [], h_a)
-            mbqc.add_operation("N", [], h_b)
-            stats["ancillas"] += 2
-
-            # Local CZs on anc_qpu into h_a
-            for q, _ in anc_sig:
-                mbqc.add_operation("E", [f"q{q}", h_a], h_a)
-                stats["local_cz"] += 1
-            # SINGLE cross-QPU graph edge CZ(h_a, h_b) for the ENTIRE burst!
-            mbqc.add_operation("E", [h_a, h_b], h_b)
-            stats["cross_cz"] += 1
-            # Measure h_a in X -> transfers parity |x ^ s> to h_b on rem_qpu!
-            mbqc.add_operation("M", [h_a], m_a)
-            stats["meas"] += 1
-
-            # 2. All m burst terms execute via 100% LOCAL phase gadgets on rem_qpu!
-            for c, p in block.terms:
-                if c.is_zero():
-                    continue
-                rem_ws = [h_b] + [f"q{q}" for q in p.support() if part.assignment[q] == rem_qpu]
-                _emit_local_gadget_mbqc(mbqc, wire_qpu, rem_ws, rem_qpu, anc_idx, stats)
-
-            # 3. Close by measuring h_b in X + classical Z byproduct on anchor
-            mbqc.add_operation("M", [h_b], m_b)
-            stats["meas"] += 1
-            mbqc.add_operation("C", [m_a, m_b], f"corr_{m_b}")
-            stats["corr"] += 1
-        elif block.kind in ("bell_merged", "symplectic_clique"):
-            # Graph-state realization of Bell/symplectic diagonalization:
-            # consumes block.cat_ebits cross-QPU CZ edges (exact KAK / symplectic cut-rank!)
-            supp = sorted({q for _, p in block.terms for q in p.support()})
-            qpus = sorted({part.assignment[q] for q in supp})
-            qa, qb = qpus[0], qpus[1]
-            # Emit block.cat_ebits cross-QPU CZ bridges + local phase gadgets
-            for e_i in range(block.cat_ebits):
-                u_a = f"symA_{anc_idx[0]}"
-                u_b = f"symB_{anc_idx[0]}"
-                m_u = f"mSym_{anc_idx[0]}"
-                anc_idx[0] += 1
-                wire_qpu[u_a] = qa
-                wire_qpu[u_b] = qb
-                mbqc.add_operation("N", [], u_a)
-                mbqc.add_operation("N", [], u_b)
-                stats["ancillas"] += 2
-                # Local fan-in on each side + 1 cross-QPU CZ edge
-                q_a0 = next(q for q in supp if part.assignment[q] == qa)
-                q_b0 = next(q for q in supp if part.assignment[q] == qb)
-                mbqc.add_operation("E", [f"q{q_a0}", u_a], u_a)
-                mbqc.add_operation("E", [f"q{q_b0}", u_b], u_b)
-                stats["local_cz"] += 2
-                mbqc.add_operation("E", [u_a, u_b], u_b)
-                stats["cross_cz"] += 1
-                mbqc.add_operation("M", [u_a], m_u)
-                mbqc.add_operation("M", [u_b], f"{m_u}_b")
-                stats["meas"] += 2
-                mbqc.add_operation("C", [m_u, f"{m_u}_b"], f"corr_{m_u}")
-                stats["corr"] += 1
-        else:
-            # Multi-QPU (k >= 3) phase gadget: star of (k - 1) cross-QPU CZ edges to hub QPU
-            for c, p in block.terms:
-                if c.is_zero():
-                    continue
-                qpus = part.spanned_qpus(p)
-                if len(qpus) <= 1:
-                    _emit_local_gadget_mbqc(
-                        mbqc, wire_qpu, [f"q{q}" for q in p.support()], qpus[0], anc_idx, stats
-                    )
-                    continue
-                hub_qpu = qpus[-1]
-                hub_a = f"mHub_{anc_idx[0]}"
-                anc_idx[0] += 1
-                wire_qpu[hub_a] = hub_qpu
-                mbqc.add_operation("N", [], hub_a)
-                stats["ancillas"] += 1
-                for q in p.support():
-                    if part.assignment[q] == hub_qpu:
-                        mbqc.add_operation("E", [f"q{q}", hub_a], hub_a)
-                        stats["local_cz"] += 1
-                m_leaves = []
-                for leaf_qpu in qpus[:-1]:
-                    lf = f"mLeaf_{anc_idx[0]}"
-                    ml = f"mL_{anc_idx[0]}"
-                    anc_idx[0] += 1
-                    wire_qpu[lf] = leaf_qpu
-                    mbqc.add_operation("N", [], lf)
-                    stats["ancillas"] += 1
-                    for q in p.support():
-                        if part.assignment[q] == leaf_qpu:
-                            mbqc.add_operation("E", [f"q{q}", lf], lf)
-                            stats["local_cz"] += 1
-                    mbqc.add_operation("E", [lf, hub_a], hub_a)
-                    stats["cross_cz"] += 1
-                    mbqc.add_operation("M", [lf], ml)
-                    stats["meas"] += 1
-                    m_leaves.append(ml)
-                mh = f"mH_{anc_idx[0]}"
-                anc_idx[0] += 1
-                mbqc.add_operation("M", [hub_a], mh)
-                stats["meas"] += 1
-                mbqc.add_operation("C", m_leaves + [mh], f"corr_{mh}")
-                stats["corr"] += 1
+    builder = _PatternBuilder(plan.partition, n_q)
+    inputs = tuple(builder.data)
+    # The last block acts first, as in HamiltonProc.trotter_step_unitary.
+    for b_idx in range(len(plan.blocks) - 1, -1, -1):
+        if b_idx not in cut_set:
+            builder.block(plan.blocks[b_idx], scale)
 
     return EmittedMBQCPattern(
-        mbqc=mbqc,
-        wire_qpu_map=wire_qpu,
+        mbqc=builder.mbqc,
+        wire_qpu_map=builder.wire_qpu,
         n_data_qubits=n_q,
-        n_ancilla_qubits=stats["ancillas"],
-        local_cz_edges=stats["local_cz"],
-        cross_qpu_cz_edges=stats["cross_cz"],
-        measurements=stats["meas"],
-        classical_corrections=stats["corr"],
+        n_ancilla_qubits=builder.stats["ancillas"],
+        local_cz_edges=builder.stats["local_cz"],
+        cross_qpu_cz_edges=builder.stats["cross_cz"],
+        measurements=builder.stats["meas"],
+        classical_corrections=builder.stats["corr"],
         cut_blocks_omitted=len(cut_set),
+        commands=builder.commands,
+        input_wires=inputs,
+        output_wires=tuple(builder.data),
     )
+
+
+def verify_emitted_mbqc_trotter_step(
+    plan: CompiledPlan, level: int = 0, runs: int = 4
+) -> Dict[str, float]:
+    """Run the emitted pattern on a random state and compare it with the exact Trotter step.
+
+    Each run has its own random measurement outcomes. The errors are the worst over all runs,
+    up to a global phase.
+    """
+    pattern = emit_mbqc_trotter_step(plan, level=level)
+    rng = np.random.default_rng(2026)
+    dim = 1 << pattern.n_data_qubits
+    psi = rng.normal(size=dim) + 1j * rng.normal(size=dim)
+    psi /= np.linalg.norm(psi)
+    expected = plan.scheduled_proc.trotter_step_unitary(level) @ psi
+
+    worst_error, worst_fidelity = 0.0, 1.0
+    for seed in range(runs):
+        out = pattern.simulate(psi, seed=seed)
+        overlap = np.vdot(expected, out)
+        phase = overlap / max(abs(overlap), 1e-15)
+        worst_error = max(worst_error, float(np.linalg.norm(out - phase * expected)))
+        worst_fidelity = min(worst_fidelity, float(abs(overlap) ** 2))
+    return {
+        "state_l2_error": worst_error,
+        "state_fidelity": worst_fidelity,
+        "cross_qpu_cz_edges": pattern.cross_qpu_cz_edges,
+        "predicted_cat_ebits": plan.cat_ebits_per_step,
+    }
 
 
 def mbqc_wire_partitions_for_hdh(hdh_graph: HDH, emitted: EmittedMBQCPattern, n_qpus: int) -> List[set]:

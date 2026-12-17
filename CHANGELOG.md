@@ -4,6 +4,103 @@
 
 ### Added
 
+- `hdh.converters.to_distributed_graphix` turns a partitioned HDH of a Graphix pattern
+  into one runnable Graphix pattern (#94). Links between devices go through shared
+  entangled pairs, and qubits that change device are teleported. The result says which
+  device runs each step, how many pairs it uses and which outcomes are sent.
+
+### Fixed
+
+- `to_distributed_qiskit` gives an error if a qubit is in more than one partition. It
+  used to pick the last one without saying so.
+
+## 1.4.0
+
+HDH can now convert measurement patterns to and from
+[Graphix](https://graphix.readthedocs.io). Nothing changes for existing code.
+
+### Added
+
+- `hdh.converters.from_graphix` turns a Graphix measurement pattern (MBQC) into an
+  HDH, and `to_graphix` turns it back (#45). `to_graphix` also accepts the patterns
+  from `hdh.hamilton.emit_mbqc_trotter_step`. They need the new `graphix` extra:
+  `pip install 'hdh[graphix]'`, on Python 3.11 or later.
+- `MBQC` measurements can depend on earlier outcomes: list them after the measured
+  qubit, as in `add_operation("M", ["q1", "c0"], "c1")`.
+
+### Fixed
+
+- The docs showed the MBQC and quantum cellular automata mapping tables the wrong
+  way round.
+
+## 1.3.0
+
+`hdh.hamilton` now generates the circuits for cut links, needs fewer Bell pairs
+for QAOA, and no longer produces wrong circuits or incomplete MBQC patterns.
+
+**Upgrading:** two fixes below affect results from 1.1.0 and 1.2.0. If you ran
+circuits from `emit_distributed_trotter_step` on three or more QPUs, or used
+patterns from `emit_mbqc_trotter_step`, generate them again. Partitions and QAOA
+Bell-pair counts can also differ from 1.2.0.
+
+### Added
+
+- `hdh.hamilton.emit_cut_circuits` generates the circuits that replace cut links
+  between QPUs, and combines their results into expectation values. Until now
+  HDH only estimated what cutting would cost, and
+  `emit_distributed_trotter_step(allocation=...)` leaves the cut links out.
+- `EmittedMBQCPattern.simulate` runs a measurement pattern, and
+  `verify_emitted_mbqc_trotter_step` compares it with the exact result.
+- `build_qaoa_parametric_ansatz` has two new options: `anchor_strategy`, for how
+  interactions share Bell pairs, and `dense_compression`, for graphs where most
+  nodes are connected (#91).
+- `hdh.hamilton.koenig_bipartite_mvc` finds the smallest set of qubits that covers
+  all interactions between two QPUs, and `optimize_dense_qaoa_partition` places a
+  QAOA graph on QPUs (#91).
+
+### Changed
+
+- `build_qaoa_parametric_ansatz` uses fewer Bell pairs by default (#91). On 160
+  random graphs the total fell by 15% for a given partition, and by 20% when HDH
+  chose the partition. A single graph can need slightly more, when HDH chooses the
+  partition or when links are cut. With your own partition,
+  `anchor_strategy="one_side", dense_compression="none"` gives the counts of 1.2.0.
+
+### Fixed
+
+- `hdh.hamilton.emit_distributed_trotter_step` produced wrong circuits for some
+  Hamiltonians spread over three or more QPUs. When commuting terms were run as
+  one block and shared a qubit but reached different QPUs, part of the rotation
+  was left out. Plans, their Bell-pair counts and circuits for two QPUs were
+  correct. If you generated circuits for three or more QPUs with 1.1.0 or 1.2.0,
+  generate them again.
+- `hdh.hamilton.emit_mbqc_trotter_step` now gives a complete pattern, in `commands`
+  on the result. Before, it had the right number of links between QPUs but could not
+  be run: measurement angles were missing, `level` was ignored, X and Y were treated
+  as Z, and blocks were in reverse order. Patterns now use more qubits and
+  measurements within each QPU.
+- The partitioners (`compute_cut`, `kahypar_cutter`, `kahypar_cutter_nodebalanced`
+  and `metis_telegate`) give the same partition every time for the same input.
+  Ties used to depend on Python's hash seed, so a result could change between
+  runs. Cut costs are the same on average, but a single circuit's can differ
+  from 1.2.0.
+
+### Documentation
+
+- `docs/hamilton.md` now starts with a plain-language guide and a worked example,
+  followed by the methods and benchmarks.
+
+## 1.2.0
+
+Partitioned circuits can now be turned into runnable distributed circuits and
+simulated with noisy links, the partitioners support devices of different sizes,
+and `hdh.hamilton` compiles variational circuits such as QAOA and ADAPT-VQE.
+
+**Upgrading:** `telegate()` now takes four qubits instead of three, see below.
+Other existing calls work as before.
+
+### Added
+
 - `hdh.converters.to_distributed_qiskit` turns a partitioned circuit HDH into one
   runnable Qiskit circuit, replacing every cut with teledata or telegate (#2).
 - `DistributedCircuit.noise_model` builds a Qiskit Aer noise model with separate
@@ -11,7 +108,14 @@
   (#43). It needs the new `aer` extra: `pip install 'hdh[aer]'`.
 - `compute_cut` and `kahypar_cutter` accept one capacity per device, for devices
   of different sizes. `compute_cut` also takes a matrix of network distances
-  (`dist`) and then avoids cuts between distant devices.
+  (`dist`) and then favours cuts between nearby devices.
+- `hdh.hamilton.ParametricDistributedAnsatz` compiles a parametric circuit once,
+  then works out the Bell pairs and cuts again for each new set of angles without
+  repartitioning (#85). Build one with `build_qaoa_parametric_ansatz`, or use
+  `build_uccsd_fermionic_pool` and `run_distributed_adapt_vqe`, a version of
+  ADAPT-VQE that also weighs the communication each operator costs.
+- `block_mps_canonicalize_and_entropies` also returns the Rényi-1/2 entropy
+  between devices (#85).
 
 ### Fixed
 
@@ -24,6 +128,14 @@
   a conditional multi-qubit gate could run before gates it depends on.
 - `to_qiskit` restores the angles of `u1` and `u2` gates, and keeps `reset`
   instead of skipping it.
+
+### Documentation
+
+- `docs/models.md` explains distributed circuits and noisy links, with circuit
+  diagrams of teledata and telegate. `docs/passes.md` covers device sizes and
+  network distances, and `docs/hamilton.md` covers parametric circuits.
+- Formulas are rendered on the docs site, and the JOSS paper is listed under
+  related publications.
 
 ## 1.1.0
 

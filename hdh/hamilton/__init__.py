@@ -77,10 +77,13 @@ from .emitter import (
     emit_distributed_trotter_step,
     verify_emitted_trotter_step_unitary,
 )
+from .cut_circuits import CutCircuits, emit_cut_circuits
 from .mbqc_emitter import (
     EmittedMBQCPattern,
+    MBQCCommand,
     emit_mbqc_trotter_step,
     mbqc_wire_partitions_for_hdh,
+    verify_emitted_mbqc_trotter_step,
     verify_mbqc_cat_burst_statevector,
 )
 from .rus import (
@@ -142,6 +145,8 @@ from .parametric_ansatz import (
     CompiledParametricBlock,
     ParametricAllocationSnapshot,
     ParametricDistributedAnsatz,
+    koenig_bipartite_mvc,
+    optimize_dense_qaoa_partition,
     build_qaoa_parametric_ansatz,
     build_uccsd_fermionic_pool,
     run_distributed_adapt_vqe,
@@ -202,10 +207,14 @@ __all__ = [
     "compute_dqc_phase_diagram",
     "EmittedDistributedCircuit",
     "emit_distributed_trotter_step",
+    "CutCircuits",
+    "emit_cut_circuits",
     "verify_emitted_trotter_step_unitary",
     "EmittedMBQCPattern",
+    "MBQCCommand",
     "emit_mbqc_trotter_step",
     "mbqc_wire_partitions_for_hdh",
+    "verify_emitted_mbqc_trotter_step",
     "verify_mbqc_cat_burst_statevector",
     "binary_entropy",
     "rus_expected_ebits_single_rotation",
@@ -251,6 +260,8 @@ __all__ = [
     "CompiledParametricBlock",
     "ParametricAllocationSnapshot",
     "ParametricDistributedAnsatz",
+    "koenig_bipartite_mvc",
+    "optimize_dense_qaoa_partition",
     "build_qaoa_parametric_ansatz",
     "build_uccsd_fermionic_pool",
     "run_distributed_adapt_vqe",

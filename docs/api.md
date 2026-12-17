@@ -36,7 +36,17 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.hamilton.emitter.emit_distributed_trotter_step
 
+::: hdh.hamilton.cut_circuits.emit_cut_circuits
+
+::: hdh.hamilton.cut_circuits.CutCircuits
+
 ::: hdh.hamilton.mbqc_emitter.emit_mbqc_trotter_step
+
+::: hdh.hamilton.mbqc_emitter.EmittedMBQCPattern
+
+::: hdh.hamilton.mbqc_emitter.MBQCCommand
+
+::: hdh.hamilton.mbqc_emitter.verify_emitted_mbqc_trotter_step
 
 ::: hdh.hamilton.rus.evaluate_plan_rus_vs_cat_vs_hybrid
 
@@ -51,6 +61,10 @@ Auto-generated from the library's docstrings.
 ::: hdh.hamilton.block_mps.BlockMPS
 
 ::: hdh.hamilton.parametric_ansatz.ParametricDistributedAnsatz
+
+::: hdh.hamilton.parametric_ansatz.koenig_bipartite_mvc
+
+::: hdh.hamilton.parametric_ansatz.optimize_dense_qaoa_partition
 
 ::: hdh.hamilton.parametric_ansatz.build_qaoa_parametric_ansatz
 
@@ -83,6 +97,14 @@ Auto-generated from the library's docstrings.
 ::: hdh.converters.pennylane_converter.to_pennylane
 
 ::: hdh.converters.braket_converter.from_braket
+
+::: hdh.converters.graphix_converter.from_graphix
+
+::: hdh.converters.graphix_converter.to_graphix
+
+::: hdh.converters.graphix_converter.to_distributed_graphix
+
+::: hdh.converters.graphix_converter.DistributedPattern
 
 ## Partitioning
 

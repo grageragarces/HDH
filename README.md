@@ -39,14 +39,17 @@ It provides a unified structure that makes it easier to:
 ## Current Capabilities
 
 - Qiskit, Braket, Cirq and Pennylane circuit mappings to HDHs
+- Graphix measurement pattern (MBQC) mappings to and from HDHs
 - OpenQASM 2.0 file parsing  
 - Model-specific abstractions for:
   - Quantum Circuits
   - Measurement-Based Quantum Computing (MBQC)
   - Quantum Walks
   - Quantum Cellular Automata (QCA)
-  - Symbolic Hamiltonians (`HamiltonModel` & `hdh.hamilton` — certified hybrid distributed compilation, Qiskit/OpenQASM 3 + native MBQC lowering, and Adaptive RUS)
-- Capability to partition HDHs and evaluate partitions
+  - Symbolic Hamiltonians (`HamiltonModel` & `hdh.hamilton` — certified hybrid distributed compilation, Qiskit/OpenQASM 3 + native MBQC lowering, circuits for cut links, and Adaptive RUS)
+- Partitioning of HDHs across devices of equal or different sizes, and evaluation of the partitions
+- Conversion of partitioned circuits into runnable distributed Qiskit circuits, with noisy simulation of the links between devices
+- Conversion of partitioned Graphix patterns into runnable distributed ones
 
 ---
 
@@ -56,21 +59,23 @@ It provides a unified structure that makes it easier to:
 pip install hdh
 ```
 
-Qiskit conversion works out of the box. Cirq, PennyLane, Amazon Braket, and
-the KaHyPar/METIS partitioners are optional and installed via extras:
+Qiskit conversion and Hamiltonian compilation (`hdh.hamilton`) work out of the
+box. Cirq, PennyLane, Amazon Braket, Graphix, and the KaHyPar/METIS partitioners are
+optional and installed via extras:
 
 ```bash
 pip install 'hdh[cirq]'        # Cirq conversion (needs Python >=3.11)
 pip install 'hdh[pennylane]'   # PennyLane conversion (needs Python >=3.11)
 pip install 'hdh[braket]'      # Amazon Braket conversion (needs Python >=3.11)
+pip install 'hdh[graphix]'     # Graphix conversion (needs Python >=3.11)
 pip install 'hdh[kahypar]'     # KaHyPar-based partitioning
 pip install 'hdh[metis]'       # METIS-based partitioning (metis_telegate)
 pip install 'hdh[aer]'         # Noisy simulation of distributed circuits
 pip install 'hdh[all]'         # everything above (needs Python >=3.11)
 ```
 
-Tested against Cirq 1.7, PennyLane 0.45, and amazon-braket-sdk 1.125 — all
-three now require Python >=3.11 upstream, so those extras aren't installable
+Tested against Cirq 1.7, PennyLane 0.45, amazon-braket-sdk 1.125, and Graphix 0.4.1 —
+all four now require Python >=3.11 upstream, so those extras aren't installable
 on Python 3.10.
 `hdh[metis]` installs the Python binding only — it talks to a
 system-installed METIS C library via ctypes, so METIS itself must already be
@@ -137,7 +142,7 @@ graph = HamiltonModel.from_hybrid_plan(plan, alloc).build_hdh()
 q_ebits, n_cut_blocks = cost(graph, partition_to_hdh_sets(graph, plan.partition))
 ```
 
-See [docs/hamilton.md](docs/hamilton.md) for the full usage guide, multi-backend Qiskit/MBQC/RUS lowering, and benchmarks against `Paulihedral+AutoComm`, `QBX`, `qiskit-addon-cutting`, and circuit-level `HDH`.
+See [docs/hamilton.md](docs/hamilton.md) for a plain-language guide with a worked example, followed by the methods, the MBQC and RUS backends, and benchmarks against `Paulihedral+AutoComm`, `QBX`, `qiskit-addon-cutting`, and circuit-level `HDH`.
 
 ---
 

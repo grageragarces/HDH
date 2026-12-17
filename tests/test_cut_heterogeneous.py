@@ -5,6 +5,7 @@ network distance matrix (topology-aware placement).
 
 import random
 
+import numpy as np
 import pytest
 from hdh.models.circuit import Circuit
 from hdh.passes.cut import compute_cut, partition_logical_qubit_size, _device_order
@@ -38,6 +39,12 @@ class TestHeterogeneousCapacities:
         """An int cap and the same value as a list give the same partition."""
         hdh = random_circuit(9, 30, seed=1)
         assert compute_cut(hdh, 3, 3) == compute_cut(hdh, 3, [3, 3, 3])
+
+    @pytest.mark.parametrize("cap", [np.int64(3), 3.0, np.ceil(2.5), np.array(3)])
+    def test_single_capacity_of_any_number_type(self, cap):
+        """A shared capacity is often computed, so it need not be an int."""
+        hdh = random_circuit(9, 30, seed=1)
+        assert compute_cut(hdh, 3, cap) == compute_cut(hdh, 3, 3)
 
     def test_wrong_length_rejected(self):
         hdh = random_circuit(4, 6, seed=0)
@@ -92,3 +99,23 @@ class TestKaHyParHeterogeneous:
         hdh = random_circuit(sum(caps), 6 * sum(caps), seed=0)
         partitions, _ = kahypar_cutter(hdh, len(caps), caps)
         assert all(u <= c for u, c in zip(partition_logical_qubit_size(hdh, partitions), caps))
+
+    @pytest.mark.parametrize("caps", [[4, 1, 1], [1, 1, 4], 2])
+    def test_kahypar_respects_capacities_without_multi_qubit_gates(self, caps):
+        pytest.importorskip("kahypar")
+        from hdh.passes.cut import kahypar_cutter
+        c = Circuit()
+        for q in range(6):
+            c.add_instruction("h", [q])
+        hdh = c.build_hdh()
+        partitions, cut = kahypar_cutter(hdh, 3, caps)
+        expected = [caps] * 3 if isinstance(caps, int) else caps
+        assert partition_logical_qubit_size(hdh, partitions) == expected
+        assert cut == 0
+
+    def test_kahypar_accepts_numpy_capacity(self):
+        pytest.importorskip("kahypar")
+        from hdh.passes.cut import kahypar_cutter
+        hdh = random_circuit(6, 20, seed=0)
+        partitions, _ = kahypar_cutter(hdh, 2, np.int64(3))
+        assert partition_logical_qubit_size(hdh, partitions) == [3, 3]

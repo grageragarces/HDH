@@ -91,6 +91,8 @@ MBQC patterns consist of 4 types of operations [[5](https://arxiv.org/abs/0704.1
 
 * C: Corrections
 
+You can write, optimise and simulate these patterns with [Graphix](https://graphix.readthedocs.io), and map them directly to HDHs ([see how below](#graphix-patterns)).
+
 Intuitively, MBQC patterns can be thought of as large cluster states built from entangled nodes.
 The computation proceeds by measuring these nodes in sequence, where later measurement bases are adapted according to the outcomes of earlier ones.
 Measurement based patterns may look like this (taken from [6](https://arxiv.org/pdf/0807.4154)):
@@ -136,8 +138,133 @@ This is because a node in an MBQC pattern doesn't necessarily directly correspon
 For simplicity we have made it so in the example above, but feel free to name them something else.
 Note that if you do the visualize function may play some tricks on you depending on the version of the library you are working with.
 
+The angle of a measurement often depends on earlier outcomes. List those outcomes after the measured qubit, and the HDH will show that they have to be sent there:
+
+```python
+mbqc.add_operation("M", ["q1", "c0"], "c1")  # measure q1, at an angle that depends on c0
+```
+
 This is the corresponding motif to operation mapping table for the MBQC model:
-![mbqc](img/mbqtable.png){ width=500 }
+![mbqc](img/mbqtable.png){ width=300 }
+
+#### Graphix patterns
+
+``from_graphix`` turns a [Graphix](https://graphix.readthedocs.io) pattern into an HDH, and ``to_graphix`` turns it back.
+The examples below were run with Graphix 0.4.1, which needs Python 3.11 or later. To use the same version:
+
+```bash
+pip install 'hdh[graphix]' 'graphix==0.4.1'
+```
+
+Here is a small pattern, a rotation of one qubit, drawn first by Graphix and then as an HDH:
+
+```python
+from graphix import Circuit
+from graphix.pattern import DrawPatternAnnotations
+from hdh.converters import from_graphix
+from hdh.visualize import plot_hdh
+
+circuit = Circuit(1)
+circuit.rx(0, 0.25)  # Graphix angles are in units of π
+pattern = circuit.transpile().pattern
+
+pattern.draw(annotations=DrawPatternAnnotations.XZCorrections, filename="graphix_pattern.svg")
+
+hdh = from_graphix(pattern) # Generate HDH
+plot_hdh(hdh, save_path="graphix_hdh.svg") # Visualize HDH
+```
+
+| Drawn by Graphix | The same pattern as an HDH |
+|:---:|:---:|
+| [![The pattern drawn by Graphix](img/graphix_pattern.svg){ width=270 }](img/graphix_pattern.svg) | [![The same pattern as an HDH](img/graphix_hdh.svg){ width=430 }](img/graphix_hdh.svg) |
+
+Time runs from left to right in both (click a figure to see it at full size). Each part of the Graphix drawing has a counterpart in the HDH:
+
+| In the Graphix drawing | In the HDH |
+|---|---|
+| Nodes 0, 1 and 2 | Qubits ``q0``, ``q1`` and ``q2``, in black on rows 0, 1 and 2 |
+| Dashed lines (entanglement) | Black lines between two rows |
+| Measurements of nodes 0 and 1 | Outcomes ``c0`` and ``c1``, in orange |
+| Red arrow from 0 to 1 | ``c0`` to ``c1``: the second measurement depends on the first |
+| Red arrow from 1 to 2 | ``c1`` to ``x2``: an X correction on node 2 |
+| Green arrow from 0 to 2 | ``c0`` to ``z2``: a Z correction on node 2 |
+
+Once a pattern is an HDH, you can partition it across devices like any other:
+
+```python
+from graphix import Circuit
+from hdh.converters import from_graphix, to_graphix
+from hdh.passes.cut import compute_cut, cost
+
+circuit = Circuit(3)
+circuit.h(0)
+circuit.cnot(0, 1)
+circuit.cnot(1, 2)
+pattern = circuit.transpile().pattern
+
+hdh = from_graphix(pattern)
+partitions, _ = compute_cut(hdh, k=2, cap=6)
+cz_gates, outcomes = cost(hdh, partitions)
+print("CZ gates between devices:", cz_gates) # 2
+print("Steps that need an outcome from another device:", outcomes) # 1
+
+same_pattern = to_graphix(hdh) # Back to Graphix
+```
+
+``to_distributed_graphix`` then turns the partitioned HDH into one Graphix pattern that runs across those devices. Here it is on the small pattern from before, with nodes 0 and 1 on device A and node 2 on device B:
+
+```python
+from graphix import Circuit
+from hdh.converters import from_graphix, to_distributed_graphix
+
+circuit = Circuit(1)
+circuit.rx(0, 0.25)
+pattern = circuit.transpile().pattern
+
+hdh = from_graphix(pattern)
+partitions = [{"q0", "q1"}, {"q2"}] # or the ones from compute_cut
+distributed = to_distributed_graphix(hdh, partitions)
+
+print("Entangled pairs shared between devices:", distributed.ebits) # 1
+print("Measurement outcomes sent between devices:", distributed.classical_bits) # 4
+state = distributed.pattern.simulate() # Same result as the original pattern
+
+# Draw both, with the device next to each node's number
+labels = {node: f"{node}{'AB'[device]}" for node, device in distributed.device_of.items()}
+before = {node: labels[node] for node in (0, 1, 2)}
+pattern.draw(
+    annotations=None, node_labels=before, filename="graphix_before.svg"
+)
+distributed.pattern.draw(
+    annotations=None, node_labels=labels, filename="graphix_distributed.svg"
+)
+```
+
+| The original pattern | Split across devices A and B |
+|:---:|:---:|
+| [![The original pattern, with nodes 0 and 1 on device A and node 2 on device B](img/graphix_before.svg){ width=300 }](img/graphix_before.svg) | [![The distributed pattern, with nodes 3 and 4 between nodes 1 and 2](img/graphix_distributed.svg){ width=400 }](img/graphix_distributed.svg) |
+
+Nodes 1 and 2 are on different devices, so they can't be entangled directly. Nodes 3 and 4, in blue, do it for them: they are an entangled pair shared by the two devices, and the only link between A and B. Measuring them leaves nodes 1 and 2 entangled, once each device has told the other its outcome. Those are 2 of the 4 outcomes sent. The other 2 are the outcomes of nodes 0 and 1, which the corrections on node 2 need.
+
+If the partition moves a qubit from one device to another, it is teleported there, which also takes one shared pair and two outcomes. ``distributed.communications`` lists every transfer.
+
+If you use Graphix's ``remove_pauli_measurements`` to shrink a pattern, do it before ``from_graphix``. On the distributed pattern it would remove the shared pairs, and entangle qubits on different devices directly.
+
+``to_graphix`` also accepts the patterns HDH makes for [Hamiltonians](hamilton.md), so you can simulate or optimise them with Graphix:
+
+```python
+from graphix.states import BasicStates
+from hdh.converters import to_graphix
+from hdh.hamilton import HamiltonProc, compile_hamilton_dqc, emit_mbqc_trotter_step
+
+proc = HamiltonProc.from_pauli_list([("XX", 0.1), ("YY", 0.1), ("ZI", 0.2)])
+plan = compile_hamilton_dqc(proc, capacities=(1, 1))
+
+pattern = to_graphix(emit_mbqc_trotter_step(plan))
+state = pattern.simulate(input_state=BasicStates.ZERO)  # Graphix starts in |+> otherwise
+```
+
+An HDH you build by hand with the ``MBQC`` class can't be converted to Graphix, because it doesn't record measurement angles.
 
 
 ### Quantum walks 
@@ -258,7 +385,7 @@ This code generates HDH:
 ![qca](img/qca.svg){ width=600 }
 
 This is the corresponding motif to operation mapping table for the QCA model:
-![qca](img/qcatable.png){ width=250 }
+![qca](img/qcatable.png){ width=450 }
 
 # Built in Converters
 The library currently has converters from 
@@ -267,7 +394,8 @@ The library currently has converters from
 * [OpenQASM](https://openqasm.com), 
 * [Cirq](https://quantumai.google/cirq), 
 * [Amazon Braket SDK](https://docs.aws.amazon.com/braket/), 
-* and [PennyLane](https://pennylane.ai).
+* [PennyLane](https://pennylane.ai),
+* and [Graphix](https://graphix.readthedocs.io), for MBQC patterns ([see the examples above](#graphix-patterns)).
 
 These converters take in computations written in these languages/SDKs and transform them into relevant HDHs.
 They can be used as follows:
@@ -444,10 +572,10 @@ graph = HamiltonModel.from_hybrid_plan(plan, alloc).build_hdh()
 q_ebits, n_cut_blocks = cost(graph, partition_to_hdh_sets(graph, plan.partition))
 
 qiskit_out = emit_distributed_trotter_step(plan, level=2, allocation=alloc)
-mbqc_out = emit_mbqc_trotter_step(plan, allocation=alloc)
+mbqc_out = emit_mbqc_trotter_step(plan, level=2, allocation=alloc)
 ```
 
-For the full usage guide, architecture diagram, and state-of-the-art benchmarks against `Paulihedral+AutoComm`, `QBX`, `qiskit-addon-cutting`, and circuit-level `HDH`, see [Distributed Hamiltonian Compilation](hamilton.md).
+For a plain-language guide with a worked example, see [Distributed Hamiltonian Compilation](hamilton.md). For the architecture diagram and benchmarks against `Paulihedral+AutoComm`, `QBX`, `qiskit-addon-cutting`, and circuit-level `HDH`, see [technical details and benchmarks](hamilton.md#technical-details-and-benchmarks).
 
 ---
 

@@ -30,8 +30,8 @@ from hdh.hdh import Hyperedge, NodeID
 
 # node -> [(incident hyperedge, that edge's time), ...]
 Incidence = Dict[NodeID, List[Tuple[Hyperedge, int]]]
-# hyperedge -> the nodes it connects
-Pins = Dict[Hyperedge, Set[NodeID]]
+# hyperedge -> the nodes it connects, in a fixed order
+Pins = Dict[Hyperedge, List[NodeID]]
 from networkx.algorithms.community import kernighan_lin_bisection
 
 # ------------------------------ Qubit identity ------------------------------
@@ -177,11 +177,14 @@ def kahypar_cutter(
             hedge_pins.append([q_to_vid[q] for q in sorted(qs)])
             hedge_weights.append(1)
 
+    hedge_pins.sort()  # KaHyPar's result depends on the order of the edges
+
     # Degenerate case: no multi-qubit couplings
     if not hedge_pins:
         # Purely disconnected qubits: just pack sequentially.
         partitions = [set() for _ in range(k)]
-        qubit_block = {q: i % k for i, q in enumerate(qubit_list)}
+        slots = [b for used in range(int(max(caps))) for b in range(k) if caps[b] > used]
+        qubit_block = dict(zip(qubit_list, slots))
         for q, b in qubit_block.items():
             partitions[b].update(qubit_nodes[q])
         for nid, b in _attach_classical(hdh, classical_nodes, qubit_block).items():
@@ -345,6 +348,8 @@ def kahypar_cutter_nodebalanced(
             hedge_pins.append(pins)
             hedge_weights.append(1)
 
+    hedge_pins.sort()  # KaHyPar's result depends on the order of the edges
+
     # Degenerate case: no usable hyperedges
     if not hedge_pins:
         parts = [set() for _ in range(k)]
@@ -435,19 +440,22 @@ def _build_temporal_incidence(hdh) -> Tuple[Incidence, Pins]:
     """
     Build temporal incidence structure for HDH.
     
+    Everything is listed in sorted order. Sets of strings iterate in a
+    different order in every Python process, which would otherwise decide ties.
+    
     Returns:
         inc: {node -> [(hyperedge, edge_time), ...]}
-        pins: {hyperedge -> {nodes}}
+        pins: {hyperedge -> [nodes]}
     """
-    pins = {e: set(e) for e in hdh.hyperedges}
+    pins = {e: sorted(e) for e in hdh.hyperedges}
     inc = defaultdict(list)
     
-    for edge in hdh.hyperedges:
+    for edge in sorted(pins, key=pins.get):
         # Compute edge time as max of node times
         edge_times = [hdh.time_map.get(node, 0) for node in edge]
         edge_time = max(edge_times) if edge_times else 0
         
-        for node in edge:
+        for node in pins[edge]:
             inc[node].append((edge, edge_time))
     
     return inc, pins
@@ -486,8 +494,9 @@ def _push_next_valid_neighbors(hdh, node: str, frontier: List[Tuple[int, int, st
 
 
 def _normalise_caps(cap, k: int) -> List[int]:
-    """Per-device capacities from an int (shared) or a length-k sequence."""
-    if isinstance(cap, int):
+    """Per-device capacities from one number (shared) or a length-k sequence."""
+    cap = getattr(cap, "tolist", lambda: cap)()  # NumPy scalars and arrays
+    if isinstance(cap, (int, float)):
         return [cap] * k
     caps = [int(c) for c in cap]
     if len(caps) != k:
@@ -535,12 +544,12 @@ def _distance_weighted_cost(hdh, partitions: List[Set[str]], dist) -> float:
     """Sum over hyperedges of weight x sum of pairwise device distances, with
     weight 10 for quantum and 1 for classical hyperedges."""
     where = {v: i for i, part in enumerate(partitions) for v in part}
-    total = 0.0
+    terms = []
     for edge in hdh.C:
         devs = {where[v] for v in edge if v in where}
         if len(devs) > 1:
-            total += (10 if hdh.tau.get(edge, "q") == "q" else 1) * _pair_distance(devs, dist)
-    return total
+            terms.append((10 if hdh.tau.get(edge, "q") == "q" else 1) * _pair_distance(devs, dist))
+    return math.fsum(terms)  # exact, so the order of the edges cannot matter
 
 
 def _pair_distance(parts: Set[int], dist) -> float:
@@ -1122,12 +1131,10 @@ def telegate_hdh(hdh: "HDH") -> nx.Graph:
     """
     G = nx.Graph()
 
-    for n in hdh.nodes:
-        q = _qubit_of(hdh, n)
-        if q is not None:
-            G.add_node(q)
+    # Sorted, because METIS and Kernighan-Lin depend on the graph's order.
+    G.add_nodes_from(sorted({_qubit_of(hdh, n) for n in hdh.nodes} - {None}))
 
-    for e in hdh.hyperedges:
+    for e in sorted(hdh.hyperedges, key=sorted):
         if hasattr(hdh, "tau") and hdh.hyperedge_types.get(e, None) != "q":
             continue
         qs = {_qubit_of(hdh, node) for node in e} - {None}
@@ -1179,7 +1186,7 @@ def _repair_overflow(G: nx.Graph, bins: List[Set[str]], cap: int) -> List[Set[st
             under.sort(key=lambda i: len(bins[i]))
             best_gain = None
             best_choice = None
-            for node in list(bins[src]):
+            for node in sorted(bins[src]):
                 for tgt in under:
                     if len(bins[tgt]) >= cap:
                         continue
@@ -1198,7 +1205,7 @@ def _repair_overflow(G: nx.Graph, bins: List[Set[str]], cap: int) -> List[Set[st
                 for tgt in under:
                     if len(bins[tgt]) >= cap:
                         continue
-                    node = next(iter(bins[src]))
+                    node = min(bins[src])
                     bins[src].remove(node)
                     bins[tgt].add(node)
                     moved_any = True
@@ -1230,11 +1237,14 @@ def _kl_fallback_partition(G: nx.Graph, k: int) -> List[Set[str]]:
         if len(big) <= 1:
             parts.append(big)
             break
-        H = G.subgraph(big).copy()
+        # Not G.subgraph(big), which can list its nodes in set order.
+        nodes = sorted(big)
+        H = nx.Graph()
+        H.add_nodes_from(nodes)
+        H.add_edges_from(e for e in G.edges(data=True) if e[0] in big and e[1] in big)
         try:
-            A, B = kernighan_lin_bisection(H, weight="weight")
+            A, B = kernighan_lin_bisection(H, weight="weight", seed=0)
         except Exception:
-            nodes = list(big)
             mid = len(nodes) // 2
             A, B = set(nodes[:mid]), set(nodes[mid:])
         parts.extend([set(A), set(B)])

@@ -12,7 +12,7 @@ combining teledata and telegate cuts.
   quality shouldn't be a confound.
 - `mqtbench_sweep.py` — runs the greedy comparison across real circuits
   from [MQT Bench](https://www.cda.cit.tum.de/mqtbench/). Requires
-  `pip install mqt.bench` (not a project dependency — only needed to
+  `pip install mqt.bench==2.3.0` (not a project dependency — only needed to
   reproduce this specific benchmark).
 - `switching_sweep.py` — exhaustive comparison on a parameterized circuit
   family where a qubit's interaction pattern shifts partway through the
@@ -25,7 +25,7 @@ combining teledata and telegate cuts.
   with the library's own cost model (`cost` + `weighted_cost`: 10 per cut
   quantum hyperedge, 1 per cut classical hyperedge), and the enumeration
   cross-checks its incremental bookkeeping against that scorer on every
-  result it returns. Requires `pip install mqt.bench`.
+  result it returns. Requires `pip install mqt.bench==2.3.0`.
   Run `python -m benchmarks.heuristic_vs_exhaustive --time-limit 300` to use
   the manuscript's per-circuit cap.
 
@@ -40,7 +40,9 @@ Run each script from the repo root; each writes a CSV and a PNG to
 ## Where each number in the paper comes from
 
 Every quantitative claim in the paper's Research Impact Statement
-regenerates from one of these commands. The scripts are deterministic.
+regenerates from one of these commands. The scripts are deterministic, but use
+`mqt.bench==2.3.0`: version 2.4.0 generates different circuits for some
+algorithms, such as `qft`, which changes the numbers.
 
 | Command | Output | Paper claim |
 |---|---|---|

@@ -159,6 +159,45 @@ def _find_independent_rows(paulis: Sequence[PauliString]) -> List[int]:
     return chosen
 
 
+def _diagonal_cat_bursts(
+    diag_terms: Sequence[Tuple[Dyadic, PauliString]], part: Partition
+) -> Tuple[List[List[int]], List[int]]:
+    """Group the cross-cut terms of a diagonal set into Cat-entangler bursts.
+
+    Returns `(bursts, rest)` as indices into `diag_terms`. The terms of one burst span the
+    same two QPUs and act identically on one of them, so a single Bell pair serves them all.
+    `rest` holds the terms on three or more QPUs. Local and zero terms are in neither.
+
+    The emitter and the cost model both use this grouping, so the Bell pairs a circuit uses
+    are the ones that were counted.
+    """
+    from .distributed import _side_signature
+
+    rem_2q = set()
+    rest: List[int] = []
+    for idx, (c, p) in enumerate(diag_terms):
+        if c.is_zero() or part.is_local_pauli(p):
+            continue
+        if len(part.spanned_qpus(p)) == 2:
+            rem_2q.add(idx)
+        else:
+            rest.append(idx)
+
+    bursts: List[List[int]] = []
+    while rem_2q:
+        buckets: Dict[Tuple[int, int, int, str], List[int]] = {}
+        for idx in sorted(rem_2q):
+            p = diag_terms[idx][1]
+            qa, qb = part.spanned_qpus(p)
+            # The QPU pair is part of the key: one Bell pair reaches only one other QPU.
+            buckets.setdefault((qa, qb, qa, _side_signature(p, part, qa)), []).append(idx)
+            buckets.setdefault((qa, qb, qb, _side_signature(p, part, qb)), []).append(idx)
+        _, best_idxs = max(buckets.items(), key=lambda kv: (len(kv[1]), -min(kv[1])))
+        bursts.append(best_idxs)
+        rem_2q.difference_update(best_idxs)
+    return bursts, rest
+
+
 def _batched_diagonal_cat_ebits(
     diag_terms: Sequence[Tuple[Dyadic, PauliString]], part: Partition
 ) -> int:
@@ -167,30 +206,8 @@ def _batched_diagonal_cat_ebits(
     Because all terms are diagonal (I, Z only), they can be freely reordered with ZERO
     Trotter error to maximize anchor-sharing Cat-entangler bursts across 2-QPU cuts!
     """
-    from .distributed import _side_signature
-
-    cross = [p for c, p in diag_terms if not c.is_zero() and not part.is_local_pauli(p)]
-    ebits = 0
-    rem_2q = set()
-    for idx, p in enumerate(cross):
-        qpus = part.spanned_qpus(p)
-        if len(qpus) == 2:
-            rem_2q.add(idx)
-        else:
-            ebits += len(qpus) - 1
-
-    while rem_2q:
-        buckets: Dict[Tuple[int, int, int, str], List[int]] = {}
-        for idx in rem_2q:
-            p = cross[idx]
-            qa, qb = part.spanned_qpus(p)
-            buckets.setdefault((qa, qb, qa, _side_signature(p, part, qa)), []).append(idx)
-            buckets.setdefault((qa, qb, qb, _side_signature(p, part, qb)), []).append(idx)
-        _, best_idxs = max(buckets.items(), key=lambda kv: (len(kv[1]), -min(kv[1])))
-        ebits += 1
-        for idx in best_idxs:
-            rem_2q.remove(idx)
-    return ebits
+    bursts, rest = _diagonal_cat_bursts(diag_terms, part)
+    return len(bursts) + sum(len(part.spanned_qpus(diag_terms[i][1])) - 1 for i in rest)
 
 
 def synthesize_diagonalizing_clifford(
