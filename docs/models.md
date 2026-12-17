@@ -560,7 +560,7 @@ qc_reconstructed = to_qiskit(hdh)
 print(qc_reconstructed.draw())
 ```
 
-**Which gates come back?** All of Qiskit's standard gates, with their angles. If you build a circuit by hand and leave out an angle, it is set to 0 and you get a warning.
+**Which gates come back?** All of Qiskit's standard gates, with their angles. Every angle needs a value, so a circuit with a Qiskit ``Parameter`` gives an error until you set it with ``assign_parameters``.
 
 Gates that you define yourself, or from a matrix, give an error, because an HDH only stores the name, angles and qubits of each gate. Break them into standard gates first:
 
@@ -575,7 +575,25 @@ hdh = from_qiskit(qc.decompose()) # without decompose(), to_qiskit gives an erro
 print(to_qiskit(hdh).draw())
 ```
 
-**Can I change SDK on the way?** Between Qiskit and PennyLane, yes: import with ``from_pennylane`` and convert back with ``to_qiskit``, or the other way round. A gate that the other SDK doesn't have gives an error. Don't do this with Cirq or Braket yet, because importing from them loses the angles of gates ([#108](https://github.com/grageragarces/HDH/issues/108)). Partitioning those HDHs works normally.
+**Can I change SDK on the way?** Yes. You can import a circuit from Qiskit, OpenQASM, PennyLane, Cirq or Amazon Braket, and convert it to Qiskit or PennyLane. For example, from Cirq to Qiskit:
+
+```python
+import cirq
+from hdh.converters import from_cirq, to_qiskit
+
+a, b = cirq.LineQubit.range(2)
+circuit = cirq.Circuit(cirq.H(a), cirq.Z(b)**0.25, cirq.CNOT(a, b), cirq.rx(0.3)(b))
+
+print(to_qiskit(from_cirq(circuit)).draw())
+```
+
+The new circuit does the same as the original, but some gates have another name. Here, ``cirq.Z(b)**0.25`` becomes a ``t`` gate. A one-qubit gate that has no name in Qiskit becomes a ``u`` gate, which can be any one-qubit gate.
+
+You get an error instead of a circuit if:
+
+* the SDK you convert to doesn't have one of the gates, such as ``cirq.SWAP**0.5`` in Qiskit
+* a Cirq or Braket gate depends on the result of a measurement
+* a Cirq measurement changes its result with ``invert_mask`` or ``confusion_map``
 
 If you use a circuit converter on an HDH that isn't of a circuit, you get an error that names the first step it can't convert.
 

@@ -394,14 +394,14 @@ def to_qiskit(hdh: HDH) -> QuantumCircuit:
     """Convert an HDH back into a Qiskit `QuantumCircuit`.
 
     Each multi-qubit gate is rebuilt from its ``_stage2`` hyperedge. Gate
-    parameters come from `HDH.gate_params` when recorded (e.g. by
-    `from_qiskit`) and default to 0, with a warning, otherwise.
+    angles come from `HDH.gate_params`.
 
     Raises:
         NotImplementedError: If the HDH isn't of a circuit, e.g. a measurement
             pattern or a quantum walk, or if it has a gate that isn't in
             Qiskit's standard library.
-        ValueError: If a gate has the wrong number of angles.
+        ValueError: If the angles of a gate are missing, or there are too many
+            or too few of them.
 
     Examples:
         >>> from qiskit import QuantumCircuit
