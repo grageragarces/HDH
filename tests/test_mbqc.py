@@ -1,5 +1,6 @@
 import pytest
 from hdh.models.mbqc import MBQC
+from hdh.passes.cut import cost
 
 
 class TestMBQC:
@@ -60,6 +61,35 @@ class TestMBQC:
         mbqc.add_operation("M", ["q0"], "c0")
         mbqc.add_operation("E", ["c0", "q0"], "c0")  # reuses "c0" as quantum
 
+        with pytest.raises(ValueError):
+            mbqc.build_hdh()
+
+    def test_a_measurement_can_depend_on_earlier_outcomes(self):
+        mbqc = MBQC()
+        mbqc.add_operation("N", [], "q0")
+        mbqc.add_operation("N", [], "q1")
+        mbqc.add_operation("E", ["q0", "q1"], "q1")
+        mbqc.add_operation("M", ["q0"], "c0")
+        mbqc.add_operation("M", ["q1", "c0"], "c1")
+        hdh = mbqc.build_hdh()
+
+        edge = next(e for e in hdh.C if "c1" in {hdh.wire_of[n] for n in e})
+        assert {hdh.wire_of[n]: hdh.sigma[n] for n in edge} == {"q1": "q", "c0": "c", "c1": "c"}
+        assert hdh.tau[edge] == "c"
+        # With the two qubits on different devices, the outcome has to be sent across.
+        bins = [{n for n in hdh.S if hdh.wire_of[n][1:] == i} for i in "01"]
+        assert cost(hdh, bins) == (1, 1)
+
+    def test_only_qubits_can_be_measured(self):
+        mbqc = MBQC()
+        for qubit in ("q0", "q1", "q2"):
+            mbqc.add_operation("N", [], qubit)
+        mbqc.add_operation("M", ["q0", "q1"], "c0")  # two qubits measured together
+        hdh = mbqc.build_hdh()
+        edge = next(e for e in hdh.C if "c0" in {hdh.wire_of[n] for n in e})
+        assert {hdh.wire_of[n]: hdh.sigma[n] for n in edge} == {"q0": "q", "q1": "q", "c0": "c"}
+
+        mbqc.add_operation("M", ["c0"], "c1")  # an outcome is not a qubit
         with pytest.raises(ValueError):
             mbqc.build_hdh()
 

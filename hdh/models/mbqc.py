@@ -35,7 +35,8 @@ class MBQC:
 
         Args:
             op_type: ``"N"``, ``"E"``, ``"M"`` or ``"C"`` (case-insensitive).
-            A: Labels the operation reads; empty for ``"N"``.
+            A: Labels the operation reads; empty for ``"N"``. For ``"M"``, the
+                measured qubit, then any earlier outcomes that its angle depends on.
             b: Label it produces. For ``"E"``, reuse one of the entangled labels.
         """
         self.pattern.append((op_type.upper(), A, b))
@@ -45,6 +46,7 @@ class MBQC:
         hdh = self.hdh_cls()
         time_map = {}
         current_time = 0
+        classical = set()  # labels of the outcomes and corrections so far
 
         for op_type, A, b in self.pattern:
             in_nodes = set()
@@ -55,12 +57,17 @@ class MBQC:
             op_time = current_time
             current_time += 1
 
-            for x in A:
+            for i, x in enumerate(A):
                 t = time_map.get(x, 0)
-                in_nodes.add(hdh.add_node(x, t, self._node_type(op_type, input=True)))
+                node_type = self._node_type(op_type, input=True)
+                if op_type == "M" and i > 0 and x in classical:
+                    node_type = "c"
+                in_nodes.add(hdh.add_node(x, t, node_type))
 
             out_nodes.add(hdh.add_node(b, op_time, self._node_type(op_type, input=False)))
             time_map[b] = op_time
+            if op_type in ("M", "C"):
+                classical.add(b)
 
             edge_nodes = in_nodes | out_nodes
             hdh.add_hyperedge(edge_nodes, self._edge_type(op_type), name=op_type.lower())

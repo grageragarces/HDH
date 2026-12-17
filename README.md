@@ -39,6 +39,7 @@ It provides a unified structure that makes it easier to:
 ## Current Capabilities
 
 - Qiskit, Braket, Cirq and Pennylane circuit mappings to HDHs
+- Graphix measurement pattern (MBQC) mappings to and from HDHs
 - OpenQASM 2.0 file parsing  
 - Model-specific abstractions for:
   - Quantum Circuits
@@ -58,21 +59,22 @@ pip install hdh
 ```
 
 Qiskit conversion and Hamiltonian compilation (`hdh.hamilton`) work out of the
-box. Cirq, PennyLane, Amazon Braket, and the KaHyPar/METIS partitioners are
+box. Cirq, PennyLane, Amazon Braket, Graphix, and the KaHyPar/METIS partitioners are
 optional and installed via extras:
 
 ```bash
 pip install 'hdh[cirq]'        # Cirq conversion (needs Python >=3.11)
 pip install 'hdh[pennylane]'   # PennyLane conversion (needs Python >=3.11)
 pip install 'hdh[braket]'      # Amazon Braket conversion (needs Python >=3.11)
+pip install 'hdh[graphix]'     # Graphix conversion (needs Python >=3.11)
 pip install 'hdh[kahypar]'     # KaHyPar-based partitioning
 pip install 'hdh[metis]'       # METIS-based partitioning (metis_telegate)
 pip install 'hdh[aer]'         # Noisy simulation of distributed circuits
 pip install 'hdh[all]'         # everything above (needs Python >=3.11)
 ```
 
-Tested against Cirq 1.7, PennyLane 0.45, and amazon-braket-sdk 1.125 — all
-three now require Python >=3.11 upstream, so those extras aren't installable
+Tested against Cirq 1.7, PennyLane 0.45, amazon-braket-sdk 1.125, and Graphix 0.4.1 —
+all four now require Python >=3.11 upstream, so those extras aren't installable
 on Python 3.10.
 `hdh[metis]` installs the Python binding only — it talks to a
 system-installed METIS C library via ctypes, so METIS itself must already be
