@@ -85,7 +85,9 @@
     </li>
     <li class="toctree-l3"><a class="reference internal" href="#4-get-a-circuit">4. Get a circuit</a>
     </li>
-    <li class="toctree-l3"><a class="reference internal" href="#5-use-it-with-the-rest-of-hdh">5. Use it with the rest of HDH</a>
+    <li class="toctree-l3"><a class="reference internal" href="#5-run-it-with-cut-links">5. Run it with cut links</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#6-use-it-with-the-rest-of-hdh">6. Use it with the rest of HDH</a>
     </li>
         </ul>
     </li>
@@ -312,11 +314,30 @@ print(step.bell_pairs_consumed)   # 4
 </tbody>
 </table>
 <p>The last column is the fidelity for one random starting state, without noise. On real hardware, noisy Bell pairs mean that more steps eventually make the result worse instead of better.</p>
-<blockquote>
-<p><strong>Cut links are left out of the circuit.</strong> You can pass your choice from step 3 as <code>emit_distributed_trotter_step(plan, level=4, allocation=choice)</code>. The circuit then uses fewer Bell pairs, but the cut links are missing from it. HDH tells you how many extra runs cutting would take, but does not generate the extra circuits that make up for the missing links. On its own, the circuit simulates a slightly different system.</p>
-<p>For a circuit that is complete by itself, leave <code>allocation</code> out. To estimate what a run with cut links would give, use <code>simulate_noisy_hybrid_schedule</code>.</p>
-</blockquote>
-<h3 id="5-use-it-with-the-rest-of-hdh">5. Use it with the rest of HDH</h3>
+<p>This circuit uses Bell pairs for every link between the QPUs. Cutting the links you chose in step 3 takes a set of circuits instead of one, as the next step shows.</p>
+<h3 id="5-run-it-with-cut-links">5. Run it with cut links</h3>
+<p><code>emit_cut_circuits</code> replaces every cut link with random operations that each QPU can do by itself. No single circuit gives the right answer any more, but their combined results do:</p>
+<pre><code class="language-python">from hdh.hamilton import emit_cut_circuits
+from qiskit_aer import AerSimulator  # pip install 'hdh[aer]'
+
+runs = emit_cut_circuits(plan, choice, shots=4000, level=4)
+print(runs.bell_pairs)  # 32 in each run, instead of 64
+
+simulator = AerSimulator()
+counts = [simulator.run(circuit, shots=shots).result().get_counts()
+          for circuit, shots in zip(runs.circuits, runs.shots)]
+
+value, error = runs.expectation_value(counts, &quot;ZIII&quot;)
+print(f&quot;{value:.2f} ± {error:.2f}&quot;)  # about -0.12 ± 0.03
+</code></pre>
+<p><code>"ZIII"</code> asks for the average of a Z measurement on qubit 0. The circuit from step 4, with twice as many Bell pairs, also gives -0.12.</p>
+<ul>
+<li><strong>Precision:</strong> four times as many shots halve the error.</li>
+<li><strong>Number of circuits:</strong> the 4000 shots are spread over about 600 different circuits. Fewer steps or fewer cut links mean fewer circuits.</li>
+<li><strong>Starting state and measurement:</strong> the qubits start in zero and are measured in Z. To change that, pass a Qiskit circuit as <code>initial_state</code>, or a <code>basis</code> such as <code>"XXZZ"</code>.</li>
+<li><strong>Simulator seeds:</strong> if you set one, give each circuit a different random seed. With the same seed for all of them, the results are no longer independent, and the answer can be off by more than the error says.</li>
+</ul>
+<h3 id="6-use-it-with-the-rest-of-hdh">6. Use it with the rest of HDH</h3>
 <p>The plan can also become an HDH, so that you can compare it with other partitions or plot it:</p>
 <pre><code class="language-python">from hdh.models.hamilton import HamiltonModel, partition_to_hdh_sets
 from hdh.passes.cut import cost
@@ -363,7 +384,8 @@ for angles in ([0.5, 0.4, 0.5, 0.4], [0.1, 0.4, 0.1, 0.4]):
 <hr />
 <h2 id="limits-to-know-about">Limits to know about</h2>
 <ul>
-<li><strong>Cut links are not turned into circuits.</strong> See the note in step 4.</li>
+<li><strong>Cutting gives averages only.</strong> With cut links you get expectation values, as in step 5, and not the individual measurement results of the whole system.</li>
+<li><strong>Some functions leave cut links out.</strong> <code>emit_distributed_trotter_step</code> and <code>emit_mbqc_trotter_step</code> also accept your choice from step 3 as <code>allocation</code>, but then the cut links are simply missing from the result. Use <code>emit_cut_circuits</code> to simulate the whole system.</li>
 <li><strong>Very small strengths are dropped.</strong> Strengths are rounded to a multiple of <span class="arithmatex">\(2^{-16}\)</span> (about 0.000015). For finer values, pass a larger <code>dyadic_bits</code> to <code>from_pauli_list</code>.</li>
 <li><strong>Savings depend on the system.</strong> Cutting helps most when the links between QPUs are weak. If every interaction is strong, expect little benefit from it.</li>
 </ul>
@@ -390,11 +412,11 @@ for angles in ([0.5, 0.4, 0.5, 0.4], [0.1, 0.4, 0.1, 0.4]):
 <li><strong>Symbolic certification (Theorem 32):</strong> Every rewrite, block compression, and schedule reordering is verified equivalent to the input Hamiltonian in <span class="arithmatex">\(O(L)\)</span> stabilizer-tableau time (up to 64 qubits / 8 QPUs in ~322 ms) without ever constructing <span class="arithmatex">\(2^N \times 2^N\)</span> matrices.</li>
 <li><strong>Accuracy-to-ebit optimization (<span class="arithmatex">\(E_{\mathrm{tot}}(\varepsilon)\)</span>):</strong> Matrix-free 1st- and 2nd-order Coherent <span class="arithmatex">\(X\)</span>-Mask Fréchet BCH scheduling (<span class="arithmatex">\(r = 0.991\text{–}0.999\)</span>) paired with automatic symbolic multi-rate local sub-stepping (<span class="arithmatex">\(\Delta^*\)</span>) reduces Trotter error at <strong>zero extra Bell pairs</strong>.</li>
 <li><strong>Exact hybrid quantum + classical allocation:</strong> An exact <span class="arithmatex">\(O(R \cdot E_{\mathrm{tot}})\)</span> 0-1 Knapsack solver mixes Cat-entangler TeleGates (<code>EdgeRole.TELEGATE</code>) on strong cross-cut blocks with <span class="arithmatex">\(m\)</span>-independent <span class="arithmatex">\(q\)</span>-party local-operations (LO) Pauli cutting (<code>Realisation.PREDICTED</code>) on weak blocks — natively understood by <code>hdh.passes.cut.cost</code>.</li>
-<li><strong>Multi-backend verified lowering:</strong> Emits executable <strong>Qiskit / OpenQASM 3</strong> distributed circuits (verified to <span class="arithmatex">\(&lt; 6\times 10^{-14}\)</span> L2 error), native <strong><code>hdh.models.mbqc.MBQC</code></strong> graph-state patterns (1 cross-QPU <code>CZ</code> edge per Cat-burst, 16-branch proof <span class="arithmatex">\(9.5\times 10^{-17}\)</span>), and certified <strong><span class="arithmatex">\(\Pi_k^{\mathrm{meas}}\)</span> Adaptive RUS</strong> schedules.</li>
+<li><strong>Multi-backend verified lowering:</strong> Emits executable <strong>Qiskit / OpenQASM 3</strong> distributed circuits (verified to <span class="arithmatex">\(&lt; 6\times 10^{-14}\)</span> L2 error), native <strong><code>hdh.models.mbqc.MBQC</code></strong> measurement patterns (1 cross-QPU <code>CZ</code> edge per Bell pair in the plan; <code>verify_emitted_mbqc_trotter_step</code> runs a pattern and compares it with the exact Trotter step), and certified <strong><span class="arithmatex">\(\Pi_k^{\mathrm{meas}}\)</span> Adaptive RUS</strong> schedules.</li>
 </ul>
 <p><img alt="Certified Hybrid Hamiltonian Compilation Pipeline inside HDH" src="../img/hamilton/fig0_architecture_pipeline.svg" /></p>
 <blockquote>
-<p><strong>Scope of the hybrid lowering:</strong> with an <code>allocation</code>, the Qiskit and MBQC emitters omit the cut blocks. The quasiprobability circuits that replace them are costed and simulated (<code>simulate_noisy_hybrid_schedule</code>), but not emitted. The exactness checks above apply to the pure-entanglement circuits.</p>
+<p><strong>Scope of the hybrid lowering:</strong> with an <code>allocation</code>, <code>emit_distributed_trotter_step</code> and <code>emit_mbqc_trotter_step</code> omit the cut blocks, and the exactness checks above apply to the pure-entanglement circuits and patterns. <code>emit_cut_circuits</code> emits the sampled quasiprobability circuits for Qiskit. It implements strictly-LO cutting (<code>cutting_mode="lo"</code>), with <span class="arithmatex">\(\gamma_q(\theta) = 1 + 2^{q-1}|\sin 2\theta|\)</span> per rotation. The joint LOCC modes are costed but not emitted. An allocation from a joint mode still runs, at the LO overhead.</p>
 </blockquote>
 <h3 id="compiler-options-and-other-backends">Compiler Options and Other Backends</h3>
 <pre><code class="language-python">from hdh.hamilton import (
@@ -406,6 +428,7 @@ for angles in ([0.5, 0.4, 0.5, 0.4], [0.1, 0.4, 0.1, 0.4]):
     evaluate_noisy_rus_crossover,
     evaluate_plan_rus_vs_cat_vs_hybrid,
     mbqc_wire_partitions_for_hdh,
+    verify_emitted_mbqc_trotter_step,
     verify_emitted_trotter_step_unitary,
 )
 from hdh.passes.cut import cost
@@ -433,11 +456,15 @@ assert em_qiskit.bell_pairs_consumed == alloc.remaining_cat_ebits
 # Unitary exactness of the pure-entanglement circuit, with ancillas disentangled
 assert verify_emitted_trotter_step_unitary(plan, level=2)[&quot;state_l2_error&quot;] &lt; 1e-12
 
-# B. Native hdh.models.mbqc.MBQC phase-gadget graph state (strictly 1 cross-QPU CZ per Cat-burst)
-em_mbqc = emit_mbqc_trotter_step(plan, allocation=alloc)
+# B. Measurement-based (MBQC) pattern: 1 cross-QPU CZ per Bell pair; cut blocks omitted
+em_mbqc = emit_mbqc_trotter_step(plan, level=2, allocation=alloc)
 mbqc_hdh = em_mbqc.mbqc.build_hdh()
 q_cz, _ = cost(mbqc_hdh, mbqc_wire_partitions_for_hdh(mbqc_hdh, em_mbqc, plan.partition.n_qpus))
 assert q_cz == em_mbqc.cross_qpu_cz_edges == alloc.remaining_cat_ebits
+
+# em_mbqc.commands is the full pattern, with angles and corrections; simulate() runs it
+final_state = em_mbqc.simulate(seed=0)
+assert verify_emitted_mbqc_trotter_step(plan, level=2)[&quot;state_l2_error&quot;] &lt; 1e-12
 
 # C. Certified Pi_k^meas Adaptive RUS vs. Fixed-Cat scaling &amp; noisy-link hardware crossover
 rus_sweep = evaluate_plan_rus_vs_cat_vs_hybrid(plan, levels=(0, 2, 4, 6, 8), max_gamma_sq=100.0)
@@ -644,7 +671,7 @@ g, psets = qaoa.to_hdh_graph(snap)
 q_ebits, n_cut = hdh_cut_cost(g, psets)
 assert int(round(q_ebits)) == snap.remaining_cat_ebits
 </code></pre>
-<p>On localized 8q <span class="arithmatex">\(\mathrm{H}_4\)</span> (<code>2×4</code> QPUs, 14 iterations), <code>run_distributed_adapt_vqe(..., comm_penalty=3.0)</code> beats standard ADAPT-VQE in <strong>both</strong> energy accuracy (<code>1.34 mHa</code> chemical accuracy vs. <code>17.47 mHa</code>) and communication (<code>22 → 8</code> pure Cat-ebits, dropping to <strong><code>0</code> Bell pairs</strong> at <span class="arithmatex">\(\Gamma^2 = 10.0\)</span> under Joint-LOCC), while cutting 16q–32q multi-QPU MaxCut QAOA communication by <strong><code>90.3–94.2%</code></strong> vs. naive CNOTs.</p>
+<p>On localized 8q <span class="arithmatex">\(\mathrm{H}_4\)</span> (<code>2×4</code> QPUs, 14 iterations), <code>run_distributed_adapt_vqe(..., comm_penalty=3.0)</code> beats standard ADAPT-VQE in <strong>both</strong> energy accuracy (<code>1.34 mHa</code> chemical accuracy vs. <code>17.47 mHa</code>) and communication (<code>22 → 8</code> pure Cat-ebits, dropping to <strong><code>0</code> Bell pairs</strong> at <span class="arithmatex">\(\Gamma^2 = 10.0\)</span> under Joint-LOCC). For QAOA, <code>build_qaoa_parametric_ansatz</code> combines exact <strong>König Bipartite Minimum Vertex Cover</strong> Cat-burst anchors (up to <code>−19.4%</code> extra pure Bell-pair savings on scale-free hub graphs vs. 1-sided anchors), <strong>complement-aware partitioning</strong>, and <strong>Pairwise / Binary-Tree / Star Hamming-Weight Cat Compression</strong> (<code>H_G = (w/4) Z_tot^2 - H_{G_bar}</code>, slashing complete-graph <span class="arithmatex">\(K_{100}\)</span> <code>10×10</code> layers from <code>9,000</code> naive CNOTs / <code>450</code> König MVC down to <strong><code>36</code> Bell pairs</strong> with zero cutting overhead), plus angle-aware Joint-LOCC cutting (<code>−90.3%</code> to <code>−100%</code> on weighted clustered MaxCut).</p>
 <h3 id="scope-and-honest-limitations">Scope and Honest Limitations</h3>
 <ul>
 <li><strong>Compact canonical 2nd-order scheduling:</strong> Pass <code>bch_order=2</code> to <code>compile_hamilton_dqc</code> when targeting 2nd-order symmetric Strang on compact canonical Hamiltonians where <span class="arithmatex">\(\Delta^*_{O2} = 0\)</span>.</li>
