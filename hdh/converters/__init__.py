@@ -22,7 +22,8 @@ except ImportError:
     from_braket = None
 
 try:
-    from .graphix_converter import from_graphix, to_graphix
+    from .graphix_converter import from_graphix, to_distributed_graphix, to_graphix
 except ImportError:
     from_graphix = None
+    to_distributed_graphix = None
     to_graphix = None
