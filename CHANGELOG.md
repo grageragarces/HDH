@@ -8,6 +8,18 @@
   into one runnable Graphix pattern (#94). Links between devices go through shared
   entangled pairs, and qubits that change device are teleported. The result says which
   device runs each step, how many pairs it uses and which outcomes are sent.
+- `hdh.passes.hybrid_cut` (`hybrid_knapsack_cutter`, `apply_hybrid_cut`,
+  `is_hybrid_cut_compatible`) and `hybrid_cut=True` on all four cutters (`compute_cut`,
+  `kahypar_cutter`, `kahypar_cutter_nodebalanced`, `metis_telegate`) mix Bell pairs with
+  circuit cutting within a sampling budget (`max_gamma_sq`), after checking whether the
+  HDH model supports it (#96, #97).
+- `hdh.converters.to_hybrid_distributed_qiskit` and
+  `hdh.converters.to_hybrid_distributed_graphix` turn hybrid-cut circuit and Graphix
+  MBQC HDHs into runnable distributed circuits and measurement patterns (#112). Kept
+  links use shared Bell pairs while cut links use zero Bell pairs via exact local
+  quasiprobability decompositions (18 two-qubit gates and LO/LOCC wire cuts in Qiskit;
+  local `CZ` and LOCC wire cuts in Graphix), supporting both exact enumeration and Monte
+  Carlo sampling with `expectation_value` estimators.
 
 ### Fixed
 
