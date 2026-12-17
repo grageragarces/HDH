@@ -63,9 +63,15 @@
   longer count as a link between qubits (#114).
 - `from_qiskit` keeps conditions written with Qiskit 1's `c_if`, or with `if` in OpenQASM,
   and uses the right qubits for an `if_test` with a ready-made block (#114).
+- A gate on several qubits that depends on a measurement now links its qubits (#115).
+  Cutting one used to cost no quantum communication, so partitioners could split these
+  gates for free.
 
 ### Changed
 
+- Circuits with a conditional gate on several qubits get a different HDH, with the same
+  three stages as any other gate on several qubits (#115). Their partitions and costs can
+  change. Other circuits aren't affected.
 - `to_qiskit`, `partitions_to_qiskit` and `to_pennylane` give an error for a gate they
   can't rebuild, such as one defined by a matrix. They used to leave it out, or replace
   it, with a warning. Decompose these gates before building the HDH.

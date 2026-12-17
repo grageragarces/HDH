@@ -217,6 +217,33 @@ class TestResources:
         nodes = [{n for n in hdh.nodes if hdh.wire_of[n] in wires} for wires in _wires([0, 1], [2, 3])]
         assert to_distributed_qiskit(hdh, nodes).ebits == cost(hdh, nodes)[0] == 3
 
+    @pytest.mark.parametrize("gate", [CXGate(), CZGate(), SwapGate(), CCXGate()], ids=lambda g: g.name)
+    def test_a_condition_does_not_hide_the_link_between_qubits(self, gate):
+        """Cutting a gate costs the same whether or not it depends on a bit (#115)."""
+        n = gate.num_qubits
+        plain, conditional = QuantumCircuit(n, 1), QuantumCircuit(n, 1)
+        for qc in (plain, conditional):
+            for q in range(n):
+                qc.ry(0.4 + q, q)
+            qc.measure(0, 0)
+        plain.append(gate, range(n))
+        with conditional.if_test((conditional.clbits[0], 1)):
+            conditional.append(gate, range(n))
+
+        quantum_costs, pairs = [], []
+        for qc in (plain, conditional):
+            hdh = from_qiskit(qc)
+            groups = _wires([0], range(1, n))
+            groups[0].add("c0")
+            nodes = [{x for x in hdh.nodes if hdh.wire_of[x] in wires} for wires in groups]
+            result = to_distributed_qiskit(hdh, nodes)
+            _assert_equivalent(qc, result)
+            quantum_costs.append(cost(hdh, nodes)[0])
+            pairs.append(result.ebits)
+            assert _cut_quantum_edges(hdh, nodes) == set(result.edge_roles)
+        assert quantum_costs == [1, 1]
+        assert pairs[0] == pairs[1] >= 1
+
     def test_communication_qubits_are_reused(self):
         qc = QuantumCircuit(2)
         for _ in range(5):

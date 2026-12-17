@@ -249,10 +249,9 @@ def _check_is_circuit(hdh: HDH, action: str) -> None:
 def _ordered_operations(hdh: HDH, *, include_circuit_cuts: bool = False) -> List[_Operation]:
     """Recover the instructions of a circuit HDH in an order that can be executed.
 
-    Timesteps alone don't give that order: a measurement shares its timestep
-    with the next gate on the same qubit, and a conditional gate can end at a
-    different time on each of its qubits. Operations are therefore ordered along
-    every wire they touch.
+    Timesteps alone don't give that order, because a measurement shares its
+    timestep with the next gate on the same qubit. Operations are therefore
+    ordered along every wire they touch.
 
     Raises:
         NotImplementedError: If a classical bit is reused in a way that leaves no

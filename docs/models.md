@@ -599,6 +599,8 @@ If the SDK you convert to doesn't have one of the gates, such as ``cirq.SWAP**0.
 | PennyLane | ``qml.cond(m, qml.PauliX)(1)`` |
 | Cirq | ``cirq.X(b).with_classical_controls("m")`` |
 
+The condition doesn't make a gate cheaper to distribute. A CNOT between two devices needs the same quantum link whether or not it depends on a measurement.
+
 An HDH can't store other conditions, so importing them gives an error. Examples are "if the result is 0", if/else, and conditions on several measurements. The same goes for loops and ``switch`` in Qiskit, and for measurements that change or select their result, such as ``invert_mask`` in Cirq or ``postselect`` in PennyLane.
 
 If you use a circuit converter on an HDH that isn't of a circuit, you get an error that names the first step it can't convert.

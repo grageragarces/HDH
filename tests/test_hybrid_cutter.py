@@ -116,6 +116,15 @@ def test_compatibility_across_all_five_models():
     with pytest.raises(ValueError):
         hybrid_knapsack_cutter(c_ccx, k=2, cap=2)
 
+    # Incompatible: a cut gate would run whatever its condition says (#115)
+    c_cond = Circuit()
+    c_cond.add_instruction("measure", [2], [0])
+    c_cond.add_instruction("cx", [0, 1], bits=[0], cond_flag="p")
+    ok_cond, reason_cond = is_hybrid_cut_compatible(c_cond)
+    assert not ok_cond and "'cx' depends on a measurement" in reason_cond
+    with pytest.raises(ValueError, match="'cx' depends on a measurement"):
+        hybrid_knapsack_cutter(c_cond, k=2, cap=2)
+
     c_noparam = Circuit()
     c_noparam.add_instruction("rzz", [0, 1])  # missing params=[theta]
     ok_np, reason_np = is_hybrid_cut_compatible(c_noparam)
