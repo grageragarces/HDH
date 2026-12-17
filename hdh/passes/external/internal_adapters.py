@@ -10,7 +10,7 @@ import time
 from typing import Tuple
 
 from hdh.hdh import HDH
-from hdh.passes.comm_schedule import communication_metrics
+from hdh.passes.comm_schedule import aggregate_comm_bursts, communication_metrics
 from hdh.passes.cut import (
     compute_cut,
     kahypar_cutter,
@@ -76,7 +76,63 @@ def run_hdh_compute_cut(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
         hdh_projected_quantum_cost=q_cost,
         hdh_projected_classical_cost=c_cost,
         runtime_s=elapsed,
-        metadata={"raw_cut_cost": float(raw_cost)},
+        metadata={"raw_cut_cost": float(raw_cost), "aux_comm_qubits_per_qpu": 0},
+    )
+
+
+def run_hdh_compute_cut_agg(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    """HDH ``compute_cut`` followed by HDH-native Cat-comm / TP-comm burst aggregation.
+
+    Uses the same 2 auxiliary communication qubits per QPU budget as AutoComm
+    so burst-aggregated e-bit counts are strictly apples-to-apples, while
+    running natively on any HDH model (Circuit, MBQC, QW, QCA, Hamilton).
+    """
+    caps = spec.normalised_caps()
+    t0 = time.perf_counter()
+    partitions, raw_cost = compute_cut(hdh, spec.k, caps, dist=spec.dist)
+    agg = aggregate_comm_bursts(hdh, partitions, comm_qubits_per_qpu=2)
+    elapsed = time.perf_counter() - t0
+
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+    agg_ebits = float(agg["aggregated_ebits"])
+
+    return ComparisonResult(
+        backend="hdh_compute_cut_agg",
+        display_name="HDH compute_cut + Cat/TP-agg",
+        version=_hdh_version(),
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=False,
+        feasible=ok,
+        ebits=agg_ebits,
+        primitive_breakdown={
+            "cat_comm_bursts": float(agg["cat_comm_bursts"]),
+            "tp_comm_bursts": float(agg["tp_comm_bursts"]),
+            "single_telegates": float(agg["single_telegates"]),
+            "teledata_cuts": float(agg["teledata_cuts"]),
+            "hdh_classical_cut": c_cost,
+        },
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=True,
+        topology_aware=spec.dist is not None,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=[
+            "Applies HDH-native Cat-comm / TP-comm burst aggregation on top of compute_cut "
+            "with a budget of 2 auxiliary communication qubits per QPU (matching AutoComm)."
+        ],
+        metadata={
+            "raw_cut_cost": float(raw_cost),
+            "raw_ebits": int(agg["raw_ebits"]),
+            "ebits_saved": int(agg["ebits_saved"]),
+            "aux_comm_qubits_per_qpu": 2,
+            "peak_comm_qubits_per_qpu": agg["peak_comm_qubits_per_qpu"],
+        },
     )
 
 
@@ -118,7 +174,67 @@ def run_hdh_kahypar(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
         hdh_projected_classical_cost=c_cost,
         runtime_s=elapsed,
         caveats=caveats,
-        metadata={"raw_cut_cost": float(raw_cost)},
+        metadata={"raw_cut_cost": float(raw_cost), "aux_comm_qubits_per_qpu": 0},
+    )
+
+
+def run_hdh_kahypar_agg(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    """HDH ``kahypar_cutter`` followed by HDH-native Cat-comm / TP-comm burst aggregation."""
+    caps = spec.normalised_caps()
+    t0 = time.perf_counter()
+    partitions, raw_cost = kahypar_cutter(hdh, spec.k, caps, seed=spec.seed)
+    agg = aggregate_comm_bursts(hdh, partitions, comm_qubits_per_qpu=2)
+    elapsed = time.perf_counter() - t0
+
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+    agg_ebits = float(agg["aggregated_ebits"])
+
+    try:
+        ver = importlib.metadata.version("kahypar")
+    except Exception:
+        ver = "installed"
+
+    caveats = [
+        "Applies HDH-native Cat-comm / TP-comm burst aggregation on top of kahypar_cutter "
+        "with a budget of 2 auxiliary communication qubits per QPU (matching AutoComm)."
+    ]
+    if spec.dist is not None:
+        caveats.append("kahypar_cutter does not use network distance matrix `dist`.")
+
+    return ComparisonResult(
+        backend="hdh_kahypar_agg",
+        display_name="HDH KaHyPar + Cat/TP-agg",
+        version=ver,
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=False,
+        feasible=ok,
+        ebits=agg_ebits,
+        primitive_breakdown={
+            "cat_comm_bursts": float(agg["cat_comm_bursts"]),
+            "tp_comm_bursts": float(agg["tp_comm_bursts"]),
+            "single_telegates": float(agg["single_telegates"]),
+            "teledata_cuts": float(agg["teledata_cuts"]),
+            "hdh_classical_cut": c_cost,
+        },
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=True,
+        topology_aware=False,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=caveats,
+        metadata={
+            "raw_cut_cost": float(raw_cost),
+            "raw_ebits": int(agg["raw_ebits"]),
+            "ebits_saved": int(agg["ebits_saved"]),
+            "aux_comm_qubits_per_qpu": 2,
+            "peak_comm_qubits_per_qpu": agg["peak_comm_qubits_per_qpu"],
+        },
     )
 
 
@@ -162,7 +278,7 @@ def run_hdh_kahypar_nodebalanced(hdh: HDH, spec: HardwareSpec) -> ComparisonResu
         hdh_projected_classical_cost=c_cost,
         runtime_s=elapsed,
         caveats=caveats,
-        metadata={"raw_cut_cost": float(raw_cost)},
+        metadata={"raw_cut_cost": float(raw_cost), "aux_comm_qubits_per_qpu": 0},
     )
 
 
@@ -229,6 +345,18 @@ def register_internal_cutters() -> None:
     )
     register_cutter(
         CutterSpec(
+            name="hdh_compute_cut_agg",
+            display_name="HDH compute_cut + Cat/TP-agg",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=False,
+            description="HDH compute_cut + native causal Cat-comm/TP-comm burst aggregation (2 aux comm qubits/QPU, matching AutoComm).",
+            runner=run_hdh_compute_cut_agg,
+            availability=_avail_always,
+        )
+    )
+    register_cutter(
+        CutterSpec(
             name="hdh_kahypar",
             display_name="HDH KaHyPar (qubit-level)",
             category=CutterCategory.HDH_NATIVE.value,
@@ -236,6 +364,18 @@ def register_internal_cutters() -> None:
             isolated_env=False,
             description="HDH qubit-level KaHyPar hypergraph partitioner.",
             runner=run_hdh_kahypar,
+            availability=_avail_kahypar,
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="hdh_kahypar_agg",
+            display_name="HDH KaHyPar + Cat/TP-agg",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=False,
+            description="HDH qubit-level KaHyPar + native causal Cat-comm/TP-comm burst aggregation (2 aux comm qubits/QPU, matching AutoComm).",
+            runner=run_hdh_kahypar_agg,
             availability=_avail_kahypar,
         )
     )

@@ -160,6 +160,7 @@ def main() -> None:
             "autocomm_latency": float(all_latency),
             "cat_comm_blocks": cat_blocks,
             "tp_comm_blocks": tp_blocks,
+            "aux_comm_qubits_per_qpu": 2,
         },
     }
     out_path.write_text(json.dumps(output, indent=2), encoding="utf-8")

@@ -19,7 +19,7 @@ import csv
 import json
 import math
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from qiskit import transpile
 
@@ -189,8 +189,8 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
 
     has_cutting = len(cut_rows) > 0
     if has_cutting:
-        fig = plt.figure(figsize=(14.8, 9.0))
-        gs = fig.add_gridspec(2, 2, height_ratios=[1.38, 1.0], width_ratios=[1.35, 1.0], hspace=0.42, wspace=0.28)
+        fig = plt.figure(figsize=(15.0, 9.5))
+        gs = fig.add_gridspec(2, 2, height_ratios=[1.42, 1.0], width_ratios=[1.38, 1.0], hspace=0.42, wspace=0.28)
         ax_ebit = fig.add_subplot(gs[:, 0])
         ax_pareto = fig.add_subplot(gs[0, 1])
         ax_cut = fig.add_subplot(gs[1, 1])
@@ -203,7 +203,9 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
     labels = []
     for r in ent_rows:
         tag = "[HDH]" if r["ran_on_hdh"] else ("[Ext-Iso]" if r["isolated_env"] else "[Ext]")
-        labels.append(f"{r['display_name']}  {tag}")
+        aux_c = (r.get("metadata") or {}).get("aux_comm_qubits_per_qpu", 0)
+        comm_tag = f" (+{aux_c}c)" if aux_c else ""
+        labels.append(f"{r['display_name']}{comm_tag}  {tag}")
 
     ebits_vals = [float(r["ebits"]) for r in ent_rows]
     colors = [_group_color(r) for r in ent_rows]
@@ -241,6 +243,9 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
     hdh_feasible = [float(r["ebits"]) for r in ent_rows if r["backend"] == "hdh_compute_cut" and r["feasible"]]
     if hdh_feasible:
         ax_ebit.axvline(hdh_feasible[0], color="#0072B2", linestyle=":", linewidth=1.2, alpha=0.8)
+    hdh_agg_feasible = [float(r["ebits"]) for r in ent_rows if r["backend"] == "hdh_compute_cut_agg" and r["feasible"]]
+    if hdh_agg_feasible:
+        ax_ebit.axvline(hdh_agg_feasible[0], color="#0072B2", linestyle="--", linewidth=1.0, alpha=0.65)
 
     # --- Panel B: Runtime vs E-bits Pareto (Feasible Cutters Only) ---
     feas_ent = [r for r in ent_rows if r["feasible"]]
@@ -269,15 +274,17 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
     # Clean, non-overlapping callouts with leader lines for dense clusters
     short_names = {
         "hdh_compute_cut": "HDH compute_cut",
+        "hdh_compute_cut_agg": "HDH compute_cut + agg (+2c)",
         "hdh_kahypar": "HDH KaHyPar",
+        "hdh_kahypar_agg": "HDH KaHyPar + agg (+2c)",
         "mtkahypar": "Mt-KaHyPar",
         "pymetis": "PyMetis",
         "kaminpar": "KaMinPar",
         "exact_ilp": "Exact ILP",
         "disqco_mlfm": "DISQCO MLFM",
         "disqco_fgp_roee": "DISQCO FGP-rOEE",
-        "autocomm_pymetis": "AutoComm (PyMetis)",
-        "autocomm_sequential": "AutoComm (seq)",
+        "autocomm_pymetis": "AutoComm (PyMetis, +2c)",
+        "autocomm_sequential": "AutoComm (seq, +2c)",
         "pytket_dqc_annealing": "pytket-dqc",
         "dagp_acyclic": "dagP (acyclic)",
         "mldhgp_acyclic": "mlDHGP (directed)",
@@ -290,11 +297,13 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
     custom_offsets = {
         "pymetis": (0, 12, "center"),
         "kaminpar": (-8, 16, "right"),
-        "mtkahypar": (-14, -18, "right"),
+        "mtkahypar": (-14, -6, "right"),
         "hdh_kahypar": (10, 34, "left"),
         "hdh_compute_cut": (14, 18, "left"),
-        "disqco_fgp_roee": (12, -20, "left"),
-        "autocomm_pymetis": (10, -10, "left"),
+        "hdh_compute_cut_agg": (14, 10, "left"),
+        "hdh_kahypar_agg": (14, -8, "left"),
+        "disqco_fgp_roee": (12, -16, "left"),
+        "autocomm_pymetis": (10, -8, "left"),
         "autocomm_sequential": (8, -4, "left"),
         "pytket_dqc_annealing": (-8, -18, "right"),
         "exact_ilp": (-10, 14, "right"),
@@ -391,8 +400,407 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
     return {"svg": svg_path, "pdf": pdf_path}
 
 
+# ---------------------------------------------------------------------------
+# Multi-Circuit Apples-to-Apples MQT Bench Entanglement Suite
+# ---------------------------------------------------------------------------
+
+DEFAULT_SUITE: List[Tuple[str, int, List[int]]] = [
+    ("cdkm_ripple_carry_adder", 16, [5, 4, 4, 3]),
+    ("vbe_ripple_carry_adder", 16, [5, 4, 4, 3]),
+    ("wstate", 16, [5, 4, 4, 3]),
+    ("qft", 12, [4, 3, 3, 2]),
+    ("qpeexact", 12, [4, 3, 3, 2]),
+    ("ae", 12, [4, 3, 3, 2]),
+    ("vqe_real_amp", 12, [4, 3, 3, 2]),
+    ("qaoa", 12, [4, 3, 3, 2]),
+]
+
+
+def run_suite_comparison(
+    suite: Sequence[Tuple[str, int, Sequence[int]]] = DEFAULT_SUITE,
+    *,
+    seed: int = 0,
+    timeout_s: float = 45.0,
+) -> Dict:
+    """Run all entanglement-based internal & external cutters across a diverse MQT Bench suite."""
+    from hdh.passes.external import cutter_status, list_cutters
+
+    ent_backends = [
+        spec.name
+        for spec in list_cutters()
+        if spec.category != CutterCategory.CIRCUIT_CUTTING.value
+    ]
+    status = cutter_status()
+    active_backends = [b for b in ent_backends if status[b]["available"]]
+    skipped_backends = [b for b in ent_backends if not status[b]["available"]]
+
+    per_circuit: List[Dict] = []
+    for cname, n_q, caps in suite:
+        rep = run_comparison_stage(
+            circuit_name=cname,
+            n_qubits=n_q,
+            caps=caps,
+            seed=seed,
+            timeout_s=timeout_s,
+            cutters=active_backends,
+        )
+        per_circuit.append(rep)
+
+    n_circuits = len(per_circuit)
+    # Aggregate per-backend statistics across the suite.
+    by_backend: Dict[str, List[Dict]] = {b: [] for b in active_backends}
+    err_counts: Dict[str, int] = {b: 0 for b in active_backends}
+    for rep in per_circuit:
+        for row in rep["results"]:
+            by_backend[row["backend"]].append(row)
+        for err in rep["errors"]:
+            err_counts[err["backend"]] = err_counts.get(err["backend"], 0) + 1
+
+    summary: List[Dict] = []
+    for b in active_backends:
+        rows = by_backend[b]
+        if not rows:
+            continue
+        first = rows[0]
+        ebits_all = [float(r["ebits"]) for r in rows if r["ebits"] is not None]
+        feas_rows = [r for r in rows if r["feasible"] and r["ebits"] is not None]
+        rt_all = [float(r["runtime_s"]) for r in rows]
+        aux_c = int((first.get("metadata") or {}).get("aux_comm_qubits_per_qpu", 0))
+        summary.append(
+            {
+                "backend": b,
+                "display_name": first["display_name"],
+                "category": first["category"],
+                "ran_on_hdh": bool(first["ran_on_hdh"]),
+                "isolated_env": bool(first["isolated_env"]),
+                "aux_comm_qubits_per_qpu": aux_c,
+                "n_circuits": n_circuits,
+                "n_completed": len(rows),
+                "n_feasible": len(feas_rows),
+                "n_errors": err_counts.get(b, 0),
+                "all_feasible": len(feas_rows) == n_circuits,
+                "mean_ebits_all": (sum(ebits_all) / len(ebits_all)) if ebits_all else None,
+                "mean_ebits_feasible": (
+                    sum(float(r["ebits"]) for r in feas_rows) / len(feas_rows)
+                    if feas_rows
+                    else None
+                ),
+                "mean_runtime_ms": (sum(rt_all) / len(rt_all) * 1000.0) if rt_all else None,
+                "per_circuit_ebits": {
+                    rep["workload"]["circuit"]: next(
+                        (
+                            {
+                                "ebits": float(r["ebits"]),
+                                "feasible": bool(r["feasible"]),
+                                "overflow": int(r["capacity_overflow"]),
+                                "runtime_ms": float(r["runtime_s"]) * 1000.0,
+                            }
+                            for r in rep["results"]
+                            if r["backend"] == b and r["ebits"] is not None
+                        ),
+                        None,
+                    )
+                    for rep in per_circuit
+                },
+            }
+        )
+
+    return {
+        "suite": [
+            {
+                "circuit": rep["workload"]["circuit"],
+                "n_qubits": rep["workload"]["n_qubits"],
+                "depth": rep["workload"]["depth"],
+                "n_gates": rep["workload"]["n_gates"],
+                "n_2q_gates": rep["workload"]["n_2q_gates"],
+                "cap": rep["workload"]["cap"],
+            }
+            for rep in per_circuit
+        ],
+        "summary": summary,
+        "skipped": skipped_backends,
+        "per_circuit": per_circuit,
+    }
+
+
+def save_suite_outputs(suite_report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = "external_vs_internal_mqtbench_suite"
+    json_path = out_dir / f"{stem}.json"
+    csv_path = out_dir / f"{stem}.csv"
+
+    json_path.write_text(json.dumps(suite_report, indent=2), encoding="utf-8")
+
+    circuits = [c["circuit"] for c in suite_report["suite"]]
+    fieldnames = [
+        "backend",
+        "display_name",
+        "ran_on_hdh",
+        "isolated_env",
+        "aux_comm_qubits_per_qpu",
+        "n_feasible",
+        "n_circuits",
+        "n_errors",
+        "mean_ebits_all",
+        "mean_runtime_ms",
+    ] + [f"ebits_{c}" for c in circuits]
+
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in suite_report["summary"]:
+            flat = {k: row.get(k) for k in fieldnames[:10]}
+            for c in circuits:
+                entry = row["per_circuit_ebits"].get(c)
+                flat[f"ebits_{c}"] = (
+                    f"{entry['ebits']:.0f}{'' if entry['feasible'] else '*'}"
+                    if entry is not None
+                    else "ERR"
+                )
+            writer.writerow(flat)
+
+    return {"json": json_path, "csv": csv_path}
+
+
+def plot_suite_comparison(suite_report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
+    """Render 3-panel editable vector (.svg + .pdf) multi-circuit MQT Bench suite figure."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
+
+    plt.rcParams.update(
+        {
+            "font.family": "DejaVu Sans",
+            "font.size": 9.2,
+            "axes.titlesize": 10.8,
+            "axes.labelsize": 9.6,
+            "xtick.labelsize": 8.2,
+            "ytick.labelsize": 8.2,
+            "svg.fonttype": "none",
+            "pdf.fonttype": 42,
+        }
+    )
+
+    rows = [r for r in suite_report["summary"] if r["mean_ebits_all"] is not None]
+    n_c = len(suite_report["suite"])
+    # Sort: 8/8 feasible first by mean_ebits ascending, then partially feasible/infeasible by mean_ebits.
+    rows.sort(
+        key=lambda r: (
+            0 if r["all_feasible"] else 1,
+            float(r["mean_ebits_all"]),
+            float(r["mean_runtime_ms"] or 1e9),
+        )
+    )
+
+    fig = plt.figure(figsize=(15.6, 9.6))
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.15, 1.15], width_ratios=[1.28, 1.08], hspace=0.44, wspace=0.26)
+    ax_avg = fig.add_subplot(gs[:, 0])
+    ax_pareto = fig.add_subplot(gs[0, 1])
+    ax_per = fig.add_subplot(gs[1, 1])
+
+    # --- Panel A: 8-Circuit Mean Entanglement Cost ---
+    y_pos = list(range(len(rows)))
+    labels = []
+    for r in rows:
+        tag = "[HDH]" if r["ran_on_hdh"] else ("[Ext-Iso]" if r["isolated_env"] else "[Ext]")
+        comm_tag = f" (+{r['aux_comm_qubits_per_qpu']}c)" if r["aux_comm_qubits_per_qpu"] else ""
+        labels.append(f"{r['display_name']}{comm_tag}  {tag}")
+
+    vals = [float(r["mean_ebits_all"]) for r in rows]
+    colors = [
+        "#999999"
+        if not r["all_feasible"]
+        else ("#0072B2" if r["backend"].startswith("hdh_") else ("#009E73" if r["ran_on_hdh"] else "#E69F00"))
+        for r in rows
+    ]
+    bars = ax_avg.barh(y_pos, vals, color=colors, edgecolor="#222222", linewidth=0.7, height=0.68)
+
+    for bar, r in zip(bars, rows):
+        if not r["all_feasible"]:
+            bar.set_hatch("///")
+            if r["n_errors"] > 0:
+                suffix = f" ({r['n_feasible']}/{n_c} feas, {r['n_errors']} err)"
+            else:
+                suffix = f" ({r['n_feasible']}/{n_c} feas)"
+        else:
+            suffix = f" ({n_c}/{n_c} feas)"
+        ax_avg.text(
+            bar.get_width() + max(vals) * 0.015,
+            bar.get_y() + bar.get_height() / 2.0,
+            f"{r['mean_ebits_all']:.1f}{suffix}",
+            va="center",
+            ha="left",
+            fontsize=8.0,
+            color="#444444" if not r["all_feasible"] else "#111111",
+            fontweight="bold" if r["backend"].startswith("hdh_") and r["all_feasible"] else "normal",
+        )
+
+    ax_avg.set_yticks(y_pos)
+    ax_avg.set_yticklabels(labels)
+    ax_avg.invert_yaxis()
+    ax_avg.set_xlabel("Mean Entanglement Cost Across 8 MQT Bench Circuits (e-bits)")
+    ax_avg.set_title("A. Suite Average E-bits & Heterogeneous Feasibility (8 Circuits)")
+    ax_avg.set_xlim(0, max(vals) * 1.46)
+    ax_avg.grid(axis="x", linestyle="--", alpha=0.35)
+    ax_avg.spines["top"].set_visible(False)
+    ax_avg.spines["right"].set_visible(False)
+
+    hdh_best = [float(r["mean_ebits_all"]) for r in rows if r["backend"] == "hdh_kahypar_agg" and r["all_feasible"]]
+    if hdh_best:
+        ax_avg.axvline(hdh_best[0], color="#0072B2", linestyle="--", linewidth=1.1, alpha=0.75)
+
+    # --- Panel B: Mean Runtime vs. Mean E-bits Pareto (8/8 Feasible Only) ---
+    feas_rows = [r for r in rows if r["all_feasible"]]
+    rt_all = [max(float(r["mean_runtime_ms"]), 0.05) for r in feas_rows]
+    eb_all = [float(r["mean_ebits_all"]) for r in feas_rows]
+    for r, rt_ms, eb in zip(feas_rows, rt_all, eb_all):
+        marker = "D" if r["backend"].startswith("hdh_") else ("s" if r["ran_on_hdh"] else "o")
+        size = 82 if r["backend"].startswith("hdh_") else 58
+        col = "#0072B2" if r["backend"].startswith("hdh_") else ("#009E73" if r["ran_on_hdh"] else "#E69F00")
+        ax_pareto.scatter(rt_ms, eb, color=col, marker=marker, s=size, edgecolors="#222222", linewidths=0.7, zorder=4)
+
+    ax_pareto.set_xscale("log")
+    if rt_all and eb_all:
+        ax_pareto.set_xlim(min(rt_all) * 0.45, max(rt_all) * 5.0)
+        eb_span = max(max(eb_all) - min(eb_all), 10.0)
+        ax_pareto.set_ylim(min(eb_all) - eb_span * 0.24, max(eb_all) + eb_span * 0.18)
+
+    suite_short = {
+        "hdh_kahypar_agg": "HDH KaHyPar + agg (+2c)",
+        "hdh_compute_cut_agg": "HDH compute_cut + agg (+2c)",
+        "hdh_kahypar": "HDH KaHyPar (0c)",
+        "hdh_compute_cut": "HDH compute_cut (0c)",
+        "autocomm_sequential": "AutoComm (seq, +2c)",
+        "disqco_mlfm": "DISQCO MLFM",
+        "pytket_dqc_annealing": "pytket-dqc",
+        "mtkahypar": "Mt-KaHyPar",
+        "kaminpar": "KaMinPar",
+        "scotch_gmap": "SCOTCH gmap",
+        "exact_ilp": "Exact ILP",
+    }
+    suite_offsets = {
+        "hdh_kahypar_agg": (10, -14, "left"),
+        "hdh_compute_cut_agg": (10, 22, "left"),
+        "hdh_kahypar": (0, 16, "center"),
+        "hdh_compute_cut": (10, 14, "left"),
+        "autocomm_sequential": (10, 4, "left"),
+        "disqco_mlfm": (0, 16, "center"),
+        "pytket_dqc_annealing": (-4, -16, "center"),
+        "mtkahypar": (8, -15, "left"),
+        "kaminpar": (4, -16, "center"),
+        "scotch_gmap": (10, 4, "left"),
+        "exact_ilp": (-10, 12, "right"),
+    }
+    for r, rt_ms, eb in zip(feas_rows, rt_all, eb_all):
+        short = suite_short.get(r["backend"], r["display_name"])
+        dx, dy, ha = suite_offsets.get(r["backend"], (8, 6, "left"))
+        is_hdh_core = r["backend"].startswith("hdh_")
+        ax_pareto.annotate(
+            short,
+            (rt_ms, eb),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            ha=ha,
+            va="center",
+            fontsize=7.6,
+            fontweight="bold" if is_hdh_core else "normal",
+            color="#005080" if is_hdh_core else "#111111",
+            arrowprops={"arrowstyle": "-", "color": "#777777", "lw": 0.6, "shrinkA": 0, "shrinkB": 3},
+        )
+
+    ax_pareto.set_xlabel("Mean Runtime per Circuit (ms, log scale)")
+    ax_pareto.set_ylabel("Mean E-bits (8/8 feasible)")
+    ax_pareto.set_title("B. Mean E-bits vs. Runtime (8/8 Feasible Cutters)")
+    ax_pareto.grid(True, which="both", linestyle="--", alpha=0.3)
+    ax_pareto.spines["top"].set_visible(False)
+    ax_pareto.spines["right"].set_visible(False)
+
+    # --- Panel C: Per-Circuit Breakdown for Headline Compilers ---
+    circuit_meta = suite_report["suite"]
+    circuit_labels = [
+        c["circuit"]
+        .replace("cdkm_ripple_carry_adder", "CDKM\nadder")
+        .replace("vbe_ripple_carry_adder", "VBE\nadder")
+        .replace("vqe_real_amp", "VQE\nRealAmp")
+        .replace("qpeexact", "QPE\nexact")
+        .replace("wstate", "W-state")
+        .upper()
+        if c["circuit"] in {"qft", "ae", "qaoa"}
+        else c["circuit"]
+        .replace("cdkm_ripple_carry_adder", "CDKM\nadder")
+        .replace("vbe_ripple_carry_adder", "VBE\nadder")
+        .replace("vqe_real_amp", "VQE\nRealAmp")
+        .replace("qpeexact", "QPE\nexact")
+        .replace("wstate", "W-state")
+        for c in circuit_meta
+    ]
+    headline = [
+        ("hdh_kahypar_agg", "HDH KaHyPar+agg (+2c)", "#0072B2"),
+        ("hdh_compute_cut_agg", "HDH compute_cut+agg (+2c)", "#56B4E9"),
+        ("autocomm_sequential", "AutoComm (seq, +2c)", "#E69F00"),
+        ("disqco_mlfm", "DISQCO MLFM", "#D55E00"),
+        ("pytket_dqc_annealing", "pytket-dqc", "#009E73"),
+    ]
+    row_by_b = {r["backend"]: r for r in rows}
+    present = [(b, lbl, col) for b, lbl, col in headline if b in row_by_b]
+    n_m = len(present)
+    width = 0.78 / max(1, n_m)
+    x_base = list(range(len(circuit_meta)))
+    for m_idx, (b, lbl, col) in enumerate(present):
+        r = row_by_b[b]
+        ys = [
+            (r["per_circuit_ebits"][c["circuit"]]["ebits"] if r["per_circuit_ebits"].get(c["circuit"]) else 0.0)
+            for c in circuit_meta
+        ]
+        xs = [x + (m_idx - (n_m - 1) / 2.0) * width for x in x_base]
+        ax_per.bar(xs, ys, width=width * 0.92, label=lbl, color=col, edgecolor="#222222", linewidth=0.5)
+
+    ax_per.set_xticks(x_base)
+    ax_per.set_xticklabels(circuit_labels, fontsize=7.8)
+    ax_per.set_ylabel("Entanglement Cost (e-bits)")
+    ax_per.set_title("C. Per-Circuit E-bits Across All 8 MQT Bench Workloads (8/8 Feasible)")
+    ax_per.grid(axis="y", linestyle="--", alpha=0.35)
+    ax_per.spines["top"].set_visible(False)
+    ax_per.spines["right"].set_visible(False)
+    ax_per.legend(frameon=False, fontsize=7.5, ncol=2, loc="upper right")
+
+    legend_handles = [
+        Patch(facecolor="#0072B2", edgecolor="#222222", label="Internal HDH cutter (8/8 feasible, runs on HDH)"),
+        Patch(facecolor="#009E73", edgecolor="#222222", label="HDH-native external hypergraph/ILP (8/8 feasible, runs on HDH)"),
+        Patch(facecolor="#E69F00", edgecolor="#222222", label="External DQC compiler (8/8 feasible, translated circuit)"),
+        Patch(facecolor="#999999", edgecolor="#222222", hatch="///", label="Infeasible or errored on ≥1 circuit under heterogeneous caps"),
+    ]
+    fig.legend(
+        handles=legend_handles,
+        loc="lower center",
+        ncol=2,
+        frameon=False,
+        fontsize=8.4,
+        bbox_to_anchor=(0.5, 0.005),
+    )
+    fig.suptitle(
+        "Apples-to-Apples MQT Bench Entanglement Suite (8 Circuits, n=12–16, Heterogeneous Caps; (+2c) = 2 Aux Comm Qubits/QPU)",
+        fontsize=11.6,
+        fontweight="bold",
+        y=0.98,
+    )
+    fig.subplots_adjust(bottom=0.11, top=0.91, left=0.23, right=0.97)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = "external_vs_internal_mqtbench_suite"
+    svg_path = out_dir / f"{stem}.svg"
+    pdf_path = out_dir / f"{stem}.pdf"
+    fig.savefig(svg_path)
+    fig.savefig(pdf_path)
+    plt.close(fig)
+    return {"svg": svg_path, "pdf": pdf_path}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run HDH vs External Cutters MQT Bench comparison stage.")
+    parser.add_argument("--suite", action="store_true", help="Run the 8-circuit apples-to-apples MQT Bench suite.")
     parser.add_argument("--circuit", default=DEFAULT_CIRCUIT, help="MQT Bench circuit name.")
     parser.add_argument("--n-qubits", type=int, default=DEFAULT_N_QUBITS, help="Number of qubits.")
     parser.add_argument(
@@ -404,6 +812,26 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=45.0)
     parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
     args = parser.parse_args()
+
+    if args.suite:
+        suite_report = run_suite_comparison(seed=args.seed, timeout_s=args.timeout)
+        data_paths = save_suite_outputs(suite_report, out_dir=args.out_dir)
+        fig_paths = plot_suite_comparison(suite_report, out_dir=args.out_dir)
+        print(f"\n=== 8-Circuit MQT Bench Entanglement Suite Complete ===")
+        for r in sorted(
+            suite_report["summary"],
+            key=lambda x: (0 if x["all_feasible"] else 1, x["mean_ebits_all"] or 1e9),
+        ):
+            eb_s = f"{r['mean_ebits_all']:.2f}" if r["mean_ebits_all"] is not None else "ERR"
+            rt_s = f"{r['mean_runtime_ms']:.2f}ms" if r["mean_runtime_ms"] is not None else "N/A"
+            print(
+                f"  {r['backend']:28s} | hdh={str(r['ran_on_hdh']):5s} | +{r['aux_comm_qubits_per_qpu']}c "
+                f"| mean_ebits={eb_s:6s} | feas={r['n_feasible']}/{r['n_circuits']} (err={r['n_errors']}) | {rt_s}"
+            )
+        print("\nSaved outputs:")
+        for k, p in {**data_paths, **fig_paths}.items():
+            print(f"  {k}: {p}")
+        return
 
     caps = [int(x.strip()) for x in args.caps.split(",") if x.strip()]
     report = run_comparison_stage(

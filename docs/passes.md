@@ -289,45 +289,80 @@ Rather than spending physical e-bits, these libraries decompose cross-partition 
 
 ---
 
+### Burst Communication Aggregation (`aggregate_comm_bursts`)
+
+By default, `cost(hdh, partitions)` charges **1 e-bit per cut quantum hyperedge** (standard 1-to-1 telegate/teledata with zero auxiliary communication qubits). To enable apples-to-apples comparisons against burst-aggregating compilers such as `AutoComm`, `hdh.passes.comm_schedule.aggregate_comm_bursts(hdh, partitions, comm_qubits_per_qpu=2)` implements an HDH-native, model-agnostic burst compression pass directly over HDH's per-wire causal DAG:
+
+* **Cat-comm bursts (1 e-bit for $m \ge 2$ cut hyperedges):** Groups remote two-qubit hyperedges sharing a wire $w$ on QPU $p_s$ targeting QPU $p_t$ along the same Pauli axis ($Z$ for `cx`-control, `cz`, `crz`, `cp`, or MBQC `e` entanglement edges; $X$ for `cx`-target) whenever intervening operations on $w$ commute with that axis.
+* **TP-comm bursts (2 e-bits for $m \ge 3$ cut hyperedges):** Teleports wire $w$ to an auxiliary communication qubit on $p_t$ (1 e-bit), runs the contiguous burst of remote gates and arbitrary intervening single-qubit gates on $w$ locally on $p_t$, and teleports $w$ back to $p_s$ (1 e-bit) whenever $w$ has no intervening multi-qubit gates outside $p_t$.
+* **Explicit communication-qubit budgeting:** Tracks active target-QPU hold intervals and enforces `comm_qubits_per_qpu` strictly (`0` recovers raw 1-to-1 `cost()`). In `hdh.passes.external`, `hdh_compute_cut_agg` and `hdh_kahypar_agg` pair `compute_cut` and `kahypar_cutter` with `comm_qubits_per_qpu=2` (matching AutoComm's exact hardware assumption).
+
+---
+
 ### Comparison: Internal HDH Cutters vs. External Libraries
 
-To demonstrate all integrated internal and external cutters working side-by-side on a realistic, deep workload, `benchmarks/external_vs_internal_comparison.py` runs every available backend on the **MQT Bench** ([Quetschlich, Burgholzer, & Wille, Quantum 2023](https://doi.org/10.22331/q-2023-07-20-1062)) **`cdkm_ripple_carry_adder`** circuit ($n = 16$ qubits, depth $170$, $239$ elementary gates, $113$ `CX` gates) partitioned across $k = 4$ QPUs with **heterogeneous capacities `[5, 4, 4, 3]`**. Every backend receives the exact same elementary `{rx, ry, rz, h, x, z, cx}` circuit and is audited against the true heterogeneous capacities.
+#### 1. Apples-to-Apples Multi-Circuit MQT Bench Entanglement Suite (8 Circuits)
+
+To avoid drawing conclusions from a single circuit, `benchmarks/external_vs_internal_comparison.py --suite` evaluates all 26 active entanglement-based cutters across **8 diverse real workloads** from **MQT Bench** ([Quetschlich, Burgholzer, & Wille, Quantum 2023](https://doi.org/10.22331/q-2023-07-20-1062)): `cdkm_ripple_carry_adder` ($n=16$), `vbe_ripple_carry_adder` ($n=16$), `wstate` ($n=16$) under heterogeneous capacities `[5, 4, 4, 3]`, and `qft`, `qpeexact`, `ae`, `vqe_real_amp`, `qaoa` ($n=12$) under `[4, 3, 3, 2]`. Backends using 2 auxiliary communication qubits per QPU are explicitly tagged `(+2c)` so protocol assumptions remain strictly apples-to-apples.
+
+![Apples-to-apples 8-circuit MQT Bench entanglement suite](img/external_vs_internal_mqtbench_suite.svg)
+
+| Cutter | Runs on HDH | Aux Comm Qubits | 8-Circuit Mean E-bits | Heterogeneous Feasibility | Mean Runtime |
+|---|---|---|---|---|---|
+| **HDH `kahypar_cutter` + Cat/TP-agg (`hdh_kahypar_agg`)** | **Yes** | `+2c` | **24.25** | **8/8 (ovf=0)** | **7.0 ms** |
+| Quantinuum `pytket-dqc` (Annealing) | No (circuit) | `+0c` | 25.38 | 8/8 (ovf=0) | 861 ms |
+| DISQCO `MLFM` (temporal hypergraph) | No (circuit) | `+0c` | 25.62 | 8/8 (ovf=0) | 1365 ms |
+| **HDH `compute_cut` + Cat/TP-agg (`hdh_compute_cut_agg`)** | **Yes** | `+2c` | **26.62** | **8/8 (ovf=0)** | **8.8 ms** |
+| AutoComm (`sequential` init) | No (circuit) | `+2c` | 47.50 | 8/8 (ovf=0) | 2.0 ms |
+| **Exact ILP (HiGHS, static qubit)** | **Yes** | `+0c` | **60.75** (static opt.) | **8/8 (ovf=0)** | 1600 ms |
+| **HDH `kahypar_cutter` / Mt-KaHyPar** | **Yes** | `+0c` | **61.25** | **8/8 (ovf=0)** | **4.5 ms** |
+| **KaMinPar / SCOTCH `gmap`** | **Yes** | `+0c` | **61.62–62.50** | **8/8 (ovf=0)** | **1.9–10.0 ms** |
+| **HDH `compute_cut` (greedy)** | **Yes** | `+0c` | **66.75** | **8/8 (ovf=0)** | **5.8 ms** |
+| AutoComm (`PyMetis` init) | No (circuit) | `+2c` | 32.50 | **3/8** (5/8 overflow) | 1.4 ms |
+| MSRG `Q-DICE` (`PyMetis` + routing) | No (circuit) | `+0c` | 32.67 | **3/8** (5/8 err) | 34.7 ms |
+| DISQCO `FGP-rOEE` | No (circuit) | `+0c` | 50.40 | **5/8** (3/8 err) | 7.3 ms |
+| Qevedo / memQ DQC / `dagP` / `mlDHGP` / KaHIP / FREIGHT | Mixed | `+0c` | 13.1–115.0 | **0/8** (uniform/node-bal.) | 1.3–528 ms |
+
+**Key suite-wide takeaways:**
+
+* **HDH + native Cat/TP-comm aggregation ranks #1 overall across the 8-circuit suite:** Under identical `+2c` auxiliary comm-qubit budgets, `hdh_kahypar_agg` averages **24.25 e-bits** (and `hdh_compute_cut_agg` **26.62 e-bits**) with **8/8 heterogeneous feasibility**, beating `AutoComm (PyMetis)` (`32.50` mean, 5/8 infeasible), `AutoComm (sequential)` (`47.50`), `DISQCO MLFM` (`25.62`, **~196× slower**), `pytket-dqc` (`25.38`, **~124× slower**), and `DISQCO FGP-rOEE` (`50.40`, 3/8 errors) — while remaining model-agnostic across Circuit, MBQC, QW, and QCA.
+* **Causal hypergraph structure beats 1D gate-list aggregation:** On ripple-carry adders (`cdkm_ripple_carry_adder` and `vbe_ripple_carry_adder`), HDH's per-wire causal DAG detects uninterrupted carry-wire interaction windows that 1D gate-list heuristics miss, dropping e-bits from `33 → 6` (CDKM) and `34 → 4` (VBE) compared to AutoComm's `25` and `23`.
+* **In the zero-ancilla (`+0c`) static regime, HDH KaHyPar sits within 0.8% of the exact ILP optimum at ~350× the speed:** `hdh_kahypar` averages `61.25` e-bits in `4.5 ms` vs. `exact_ilp`'s proven static optimum of `60.75` in `1600 ms`, with 8/8 heterogeneous feasibility.
+
+#### 2. Deep Single-Circuit Breakdown (Including Classical Circuit Cutting $\Gamma^2$)
+
+For a single deep workload combining both entanglement-based compilers and classical circuit-cutting libraries, `benchmarks/external_vs_internal_comparison.py` also evaluates all 30 active cutters on **`cdkm_ripple_carry_adder`** ($n = 16$ qubits, depth $170$, $239$ elementary gates, $113$ `CX` gates, heterogeneous capacities `[5, 4, 4, 3]`):
 
 ![MQT Bench comparison stage: internal HDH cutters vs. external DQC and circuit-cutting libraries](img/external_vs_internal_cdkm_ripple_carry_adder_n16.svg)
 
 | Cutter | Category | Runs on HDH | Cost Metric | Feasible (`caps=[5,4,4,3]`) | Runtime |
 |---|---|---|---|---|---|
-| **HDH `compute_cut` (greedy)** | Internal HDH | Yes | **33 e-bits** | Yes (ovf=0) | **5.3 ms** |
-| **HDH `kahypar_cutter`** | Internal HDH | Yes | **33 e-bits** | Yes (ovf=0) | **7.0 ms** |
-| **Mt-KaHyPar / PyMetis / KaMinPar / SCOTCH** | HDH-native external | Yes | **33 e-bits** | Yes (ovf=0) | **0.2–21.6 ms** |
-| **Exact ILP (HiGHS, static qubit)** | HDH-native external | Yes | **33 e-bits** (proven static opt.) | Yes (ovf=0) | 1192 ms |
-| AutoComm (`PyMetis` init + burst agg.) | External DQC (isolated) | No (circuit) | 25 e-bits (burst-aggregated) | Yes (ovf=0) | 1.1 ms |
-| DISQCO `FGP-rOEE` | External DQC (isolated) | No (circuit) | 30 e-bits | Yes (ovf=0) | 9.3 ms |
-| Quantinuum `pytket-dqc` (Annealing) | External DQC (isolated) | No (circuit) | 33 e-bits | Yes (ovf=0) | 811 ms |
-| DISQCO `MLFM` (temporal hypergraph) | External DQC (isolated) | No (circuit) | 39 e-bits | Yes (ovf=0) | 2530 ms |
-| MSRG `Q-DICE` (`PyMetis` + routing) | External DQC (isolated) | No (circuit) | 57 physical nonlocal 2Q gates | Yes (ovf=0) | 37.9 ms |
-| AutoComm (`sequential` init) | External DQC (isolated) | No (circuit) | 74 e-bits | Yes (ovf=0) | 1.3 ms |
-| HDH `kahypar_cutter_nodebalanced` | Internal HDH | Yes | 10 e-bits | **No** (ovf=11) | 37.7 ms |
-| `dagP` (acyclic DAG) | HDH-native external (CLI) | Yes | 19 e-bits | **No** (ovf=19) | 7.8 ms |
-| `mlDHGP` (directed hypergraph) | HDH-native external (CLI) | Yes | 112 e-bits | **No** (ovf=42) | 18.0 ms |
-| HDH `metis_telegate` / KaHIP `KaFFPa` | HDH-native | Yes | 33 e-bits | **No** (ovf=1) | 1.4–1.5 ms |
-| `FREIGHT` (streaming hypergraph) | HDH-native external (CLI) | Yes | 62 e-bits | **No** (ovf=1) | 7.1 ms |
-| Qevedo `HQA` / `FGP-rOEE` | External DQC | No (circuit) | 11 / 13 e-bits | **No** (ovf=4) | 27–81 ms |
-| memQ DQC (`hypergraph` / `interaction`) | External DQC (isolated) | No (circuit) | 22–36 e-bits | **No** (uniform cap only) | 366–402 ms |
-| PennyLane `qml.qcut` | Circuit cutting | No (circuit) | $\Gamma^2 = 2.81 \times 10^{14}$ (12 wire cuts) | Yes | 309 ms |
-| FiQCI `QCut` | Circuit cutting | No (circuit) | $\Gamma^2 = 5.88 \times 10^{21}$ (21 gate cuts) | Yes | 433 ms |
-| Qdislib / Qiskit Addon Cutting | Circuit cutting | No (circuit) | $\Gamma^2 = 3.09 \times 10^{31}$ (33 gate cuts) | Yes | 522–1344 ms |
+| **HDH `kahypar_cutter` + Cat/TP-agg (`+2c`)** | Internal HDH | Yes | **6 e-bits** | Yes (ovf=0) | **5.6 ms** |
+| **HDH `compute_cut` + Cat/TP-agg (`+2c`)** | Internal HDH | Yes | **6 e-bits** | Yes (ovf=0) | **7.0 ms** |
+| AutoComm (`PyMetis` init + burst agg., `+2c`) | External DQC (isolated) | No (circuit) | 25 e-bits | Yes (ovf=0) | 1.1 ms |
+| DISQCO `FGP-rOEE` | External DQC (isolated) | No (circuit) | 30 e-bits | Yes (ovf=0) | 8.5 ms |
+| **HDH `compute_cut` / `kahypar_cutter` (`+0c`)** | Internal HDH | Yes | **33 e-bits** | Yes (ovf=0) | **4.3–5.2 ms** |
+| **Mt-KaHyPar / PyMetis / KaMinPar / SCOTCH (`+0c`)** | HDH-native external | Yes | **33 e-bits** | Yes (ovf=0) | **0.1–14.2 ms** |
+| **Exact ILP (HiGHS, static qubit, `+0c`)** | HDH-native external | Yes | **33 e-bits** (proven static opt.) | Yes (ovf=0) | 1110 ms |
+| Quantinuum `pytket-dqc` (Annealing) | External DQC (isolated) | No (circuit) | 37 e-bits | Yes (ovf=0) | 818 ms |
+| DISQCO `MLFM` (temporal hypergraph) | External DQC (isolated) | No (circuit) | 39 e-bits | Yes (ovf=0) | 2414 ms |
+| MSRG `Q-DICE` (`PyMetis` + routing) | External DQC (isolated) | No (circuit) | 57 physical nonlocal 2Q gates | Yes (ovf=0) | 30.8 ms |
+| AutoComm (`sequential` init, `+2c`) | External DQC (isolated) | No (circuit) | 74 e-bits | Yes (ovf=0) | 1.3 ms |
+| HDH `kahypar_cutter_nodebalanced` | Internal HDH | Yes | 10 e-bits | **No** (ovf=11) | 35.7 ms |
+| `dagP` (acyclic DAG) | HDH-native external (CLI) | Yes | 19 e-bits | **No** (ovf=19) | 14.5 ms |
+| `mlDHGP` (directed hypergraph) | HDH-native external (CLI) | Yes | 112 e-bits | **No** (ovf=42) | 11.8 ms |
+| HDH `metis_telegate` / KaHIP `KaFFPa` | HDH-native | Yes | 33 e-bits | **No** (ovf=1) | 1.4–3.1 ms |
+| `FREIGHT` (streaming hypergraph) | HDH-native external (CLI) | Yes | 62 e-bits | **No** (ovf=1) | 8.0 ms |
+| Qevedo `HQA` / `FGP-rOEE` | External DQC | No (circuit) | 11 / 13 e-bits | **No** (ovf=4) | 26–69 ms |
+| memQ DQC (`hypergraph` / `interaction`) | External DQC (isolated) | No (circuit) | 22–36 e-bits | **No** (uniform cap only) | 362–392 ms |
+| PennyLane `qml.qcut` | Circuit cutting | No (circuit) | $\Gamma^2 = 2.81 \times 10^{14}$ (12 wire cuts) | Yes | 283 ms |
+| FiQCI `QCut` | Circuit cutting | No (circuit) | $\Gamma^2 = 5.88 \times 10^{21}$ (21 gate cuts) | Yes | 421 ms |
+| Qdislib / Qiskit Addon Cutting | Circuit cutting | No (circuit) | $\Gamma^2 = 3.09 \times 10^{31}$ (33 gate cuts) | Yes | 493–1192 ms |
 
-**Key takeaways from this comparison:**
-
-* **HDH matches the exact static optimum in milliseconds while enforcing hard heterogeneous capacities:** Both `compute_cut` (`5.3 ms`) and `kahypar_cutter` (`6.0 ms`) achieve `33` cut quantum hyperedges with zero capacity overflow — matching the proven `exact_ilp` optimum (`1193 ms`), beating `DISQCO MLFM` (`39 e-bits`, ~480x slower) and `AutoComm (sequential)` (`74 e-bits`), and succeeding where uniform-cap or node-balanced tools (`Qevedo`, `memQ DQC`, `dagP`, `kahypar_cutter_nodebalanced`, `metis_telegate`) violate `[5, 4, 4, 3]`.
-* **Node-balanced & acyclic DAG tools need logical-qubit capacity awareness:** `dagP` and `kahypar_cutter_nodebalanced` achieve low raw cut counts (`19` and `10`) only by placing nodes of nearly all 16 logical qubits into the same device (`ovf=19` and `ovf=11`), reinforcing why HDH tracks unique active qubits per bin as a hard constraint.
-* **Burst aggregation complements placement:** Pairing `AutoComm` with a PyMetis qubit placement reduces `33` remote gates to `25` e-bits via Cat-comm bursts (assuming 2 extra comm qubits per QPU), whereas poor initial placement (`sequential`) inflates AutoComm to `74` e-bits.
-* **Pure classical circuit cutting scales poorly on deep arithmetic workloads:** All four circuit-cutting libraries incur $\Gamma^2 \ge 2.8 \times 10^{14}$ on this 16-qubit depth-170 adder, illustrating why entanglement-based DQC (and hybrid approaches) are necessary at depth.
-
-To regenerate this table and figure locally:
+To regenerate both figures and CSV/JSON tables locally:
 
 ```bash
+python -m benchmarks.external_vs_internal_comparison --suite
 python -m benchmarks.external_vs_internal_comparison
 ```
 

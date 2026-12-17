@@ -19,8 +19,10 @@ This separation ensures fair, apples-to-apples comparisons on circuit workloads 
 
 | Registry Key | Library / Tool | Category | Runs on HDH | Env Tier | Heterogeneous Caps | Topology Aware | Notes & Requirements |
 |---|---|---|---|---|---|---|---|
-| `hdh_compute_cut` | HDH `compute_cut` | HDH Native | Yes | Built-in | Yes | Yes | Capacity-aware temporal greedy (combined teledata + telegate) |
-| `hdh_kahypar` | HDH `kahypar_cutter` | HDH Native | Yes | Optional extra (`kahypar`) | Yes | No | Qubit-level KaHyPar hypergraph partitioning |
+| `hdh_compute_cut` | HDH `compute_cut` | HDH Native | Yes | Built-in | Yes | Yes | Capacity-aware temporal greedy (combined teledata + telegate, 0 aux comm qubits) |
+| `hdh_compute_cut_agg` | HDH `compute_cut` + Cat/TP-agg | HDH Native | Yes | Built-in | Yes | Yes | `compute_cut` + HDH causal Cat-comm/TP-comm burst aggregation (+2 aux comm qubits/QPU) |
+| `hdh_kahypar` | HDH `kahypar_cutter` | HDH Native | Yes | Optional extra (`kahypar`) | Yes | No | Qubit-level KaHyPar hypergraph partitioning (0 aux comm qubits) |
+| `hdh_kahypar_agg` | HDH `kahypar_cutter` + Cat/TP-agg | HDH Native | Yes | Optional extra (`kahypar`) | Yes | No | `kahypar_cutter` + HDH causal Cat-comm/TP-comm burst aggregation (+2 aux comm qubits/QPU) |
 | `hdh_kahypar_nodebalanced` | HDH `kahypar_cutter_nodebalanced` | HDH Native | Yes | Optional extra (`kahypar`) | No | No | Node-balanced KaHyPar (soft qubit counts; overflow audited) |
 | `hdh_metis_telegate` | HDH `metis_telegate` | HDH Native | Yes | Built-in / `metis` | No | No | Scalar-cap qubit interaction graph METIS/KL |
 | `mtkahypar` | Mt-KaHyPar | HDH Native | Yes | Tier 1 (`mtkahypar`) | Yes | Yes | Multithreaded hypergraph partitioning + target-graph mapping |
@@ -111,10 +113,13 @@ This verifies every installed cutter across schema validation, small-circuit bri
 
 ```bash
 pip install mqt.bench==2.3.0
+python -m benchmarks.external_vs_internal_comparison --suite
 python -m benchmarks.external_vs_internal_comparison
 ```
 
-This runs all available internal and external cutters on `cdkm_ripple_carry_adder` ($n=16$ qubits, depth 170, 239 gates, 113 CX gates, heterogeneous capacities `[5, 4, 4, 3]`), writes machine-readable CSV/JSON summaries to `benchmarks/results/`, and generates an editable vector figure (`.svg` + `.pdf`):
+The `--suite` run evaluates all 26 active entanglement-based cutters across **8 diverse MQT Bench circuits** (`cdkm_ripple_carry_adder`, `vbe_ripple_carry_adder`, `wstate`, `qft`, `qpeexact`, `ae`, `vqe_real_amp`, `qaoa`) under heterogeneous capacities, while the default run evaluates all **30 active cutters** (including classical circuit cutting $\Gamma^2$) on `cdkm_ripple_carry_adder` ($n=16$, depth 170, `[5, 4, 4, 3]`):
+
+![Apples-to-apples 8-circuit MQT Bench entanglement suite](img/external_vs_internal_mqtbench_suite.svg)
 
 ![MQT Bench comparison stage: internal HDH cutters vs. external DQC and circuit-cutting libraries](img/external_vs_internal_cdkm_ripple_carry_adder_n16.svg)
 

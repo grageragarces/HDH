@@ -314,3 +314,67 @@ def test_new_exporters_and_scotch_topology_mapping():
         assert res.topology_aware is True
         assert res.metadata["arch_mode"] == "deco"
         assert res.ebits == 2.0
+
+
+def test_hdh_burst_comm_aggregation_soundness_and_models():
+    """Verify HDH-native Cat-comm / TP-comm burst aggregation, budget enforcement, and exact statevector equivalence."""
+    import numpy as np
+    from qiskit import QuantumCircuit
+    from qiskit.quantum_info import Statevector
+    from hdh.converters.qiskit_converter import from_qiskit
+    from hdh.passes.comm_schedule import aggregate_comm_bursts
+    from hdh.passes.cut import compute_cut, cost
+
+    # 1. Exact Qiskit statevector equivalence of a Cat-comm burst with intervening Z-diagonal RZ
+    # Original 3-qubit circuit: q0 on QPU 0, {q1, q2} on QPU 1; 3 remote CXs + intervening RZ(q0).
+    qc_orig = QuantumCircuit(3)
+    qc_orig.ry(0.7, 0)
+    qc_orig.rx(0.4, 1)
+    qc_orig.ry(0.9, 2)
+    qc_orig.cx(0, 1)
+    qc_orig.rx(0.5, 1)
+    qc_orig.cx(0, 2)
+    qc_orig.rz(1.1, 0)  # commutes with Z-axis Cat-entangler on q0
+    qc_orig.cx(0, 1)
+
+    # Cat-comm equivalent using 1 auxiliary ancilla (qubit 3 on QPU 1) and 1 single Cat-entangler:
+    # Entangle anc = CX(0, 3), execute all 3 CXs locally on QPU 1 using qubit 3, then disentangle.
+    qc_cat = QuantumCircuit(4)
+    qc_cat.ry(0.7, 0)
+    qc_cat.rx(0.4, 1)
+    qc_cat.ry(0.9, 2)
+    qc_cat.cx(0, 3)      # Cat-entangler (1 e-bit)
+    qc_cat.cx(3, 1)
+    qc_cat.rx(0.5, 1)
+    qc_cat.cx(3, 2)
+    qc_cat.rz(1.1, 0)    # local Z-diagonal on q0
+    qc_cat.cx(3, 1)
+    qc_cat.cx(0, 3)      # coherent disentangler (equivalent to H + M + conditional Z)
+
+    sv_orig = Statevector.from_instruction(qc_orig)
+    sv_cat_full = Statevector.from_instruction(qc_cat)
+    # Ancilla qubit 3 must return cleanly to |0> and the remaining 3 qubits must match identically.
+    sv_expected = Statevector.from_label("0").tensor(sv_orig)
+    assert np.allclose(sv_cat_full.data, sv_expected.data, atol=1e-12)
+
+    # Verify HDH aggregate_comm_bursts fuses all 3 remote CXs into 1 single Cat-comm e-bit.
+    hdh = from_qiskit(qc_orig)
+    q0_nodes = {n for n in hdh.nodes if hdh.wire_of.get(n) == "q0"}
+    parts = [q0_nodes, set(hdh.nodes) - q0_nodes]
+    assert cost(hdh, parts)[0] == 3.0
+
+    agg0 = aggregate_comm_bursts(hdh, parts, comm_qubits_per_qpu=0)
+    assert agg0["raw_ebits"] == 3 and agg0["aggregated_ebits"] == 3 and agg0["ebits_saved"] == 0
+
+    agg1 = aggregate_comm_bursts(hdh, parts, comm_qubits_per_qpu=1)
+    assert agg1["raw_ebits"] == 3
+    assert agg1["aggregated_ebits"] == 1
+    assert agg1["cat_comm_bursts"] == 1
+    assert agg1["peak_comm_qubits_per_qpu"] == [0, 1]
+
+    # 2. Works natively on non-circuit MBQC HDH (CZ entanglement edges `e` are Z-diagonal).
+    mbqc_hdh = _mbqc_hdh()
+    mbqc_parts, _ = compute_cut(mbqc_hdh, 2, [4, 4])
+    mbqc_agg = aggregate_comm_bursts(mbqc_hdh, mbqc_parts, comm_qubits_per_qpu=2)
+    assert mbqc_agg["aggregated_ebits"] <= mbqc_agg["raw_ebits"]
+    assert all(p <= 2 for p in mbqc_agg["peak_comm_qubits_per_qpu"])
