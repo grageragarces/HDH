@@ -1,0 +1,367 @@
+"""Tests for the standard HDH hybrid entanglement + circuit-cutting cutter and pass.
+
+Covers:
+  1. Explicit compatibility gating across all five HDH models (HamiltonModel, Circuit,
+     MBQC, QW, QCA) plus unsupported opaque gates and custom metadata opt-in.
+  2. Exactness of the O(R * E_tot) 0-1 Knapsack DP against exhaustive 2^R brute-force
+     enumeration for both LO and Joint-LOCC, plus live `hdh.passes.cut.cost` equality.
+  3. Composable usage as both a standalone cutter (`hybrid_knapsack_cutter`) and an
+     option beyond existing cutters (`compute_cut(..., hybrid_cut=True)`,
+     `metis_telegate(..., hybrid_cut=True)`, and `apply_hybrid_cut`), including
+     heterogeneous device capacities and network distances.
+  4. Limit & regime tests: shot-budget saturation on maximally entangling cuts,
+     noisy-link fidelity crossover, and Hamiltonian m-independent vs. gate-level depth scaling.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import pytest
+
+from hdh.hdh import EdgeRole, HDH, NodeType, Realisation
+from hdh.models.circuit import Circuit
+from hdh.models.hamilton import HamiltonModel, trotter_step_to_hdh_circuit
+from hdh.models.mbqc import MBQC
+from hdh.models.qca import QCA
+from hdh.models.qw import QW
+from hdh.hamilton import Dyadic, HamiltonProc, compile_hamilton_dqc
+from hdh.passes.cut import (
+    apply_hybrid_cut,
+    compute_cut,
+    cost as hdh_cut_cost,
+    hybrid_knapsack_cutter,
+    is_hybrid_cut_compatible,
+    metis_telegate,
+)
+
+
+# ---------------------------------------------------------------------------
+# 1. Model Compatibility Checks across all 5 HDH Models
+# ---------------------------------------------------------------------------
+
+
+def test_compatibility_across_all_five_models():
+    # Compatible: Circuit with supported 2q gates
+    c = Circuit()
+    c.add_instruction("h", [0])
+    c.add_instruction("cx", [0, 1])
+    c.add_instruction("rzz", [1, 2], params=[0.15])
+    c.add_instruction("cp", [2, 3], params=[0.20])
+    c.add_instruction("measure", [3])
+    ok, kind = is_hybrid_cut_compatible(c)
+    assert ok and kind == "circuit"
+    ok_h, kind_h = is_hybrid_cut_compatible(c.build_hdh())
+    assert ok_h and kind_h == "circuit"
+
+    # Compatible: MBQC pattern
+    m = MBQC()
+    for lbl in ("a", "b", "c", "d"):
+        m.add_operation("N", [], lbl)
+    m.add_operation("E", ["a", "b"], "b")
+    m.add_operation("E", ["b", "c"], "c")
+    m.add_operation("E", ["c", "d"], "d")
+    m.add_operation("M", ["a"], "ma")
+    ok, kind = is_hybrid_cut_compatible(m)
+    assert ok and kind == "mbqc"
+
+    # Compatible: HamiltonModel (both raw HamiltonProc and compiled plan)
+    proc = HamiltonProc(
+        4,
+        [
+            (Dyadic(1, 3), "ZZII"),
+            (Dyadic(1, 3), "IIZZ"),
+            (Dyadic(1, 6), "IZZI"),
+            (Dyadic(1, 7), "IXXI"),
+        ],
+    )
+    hm_raw = HamiltonModel(proc)
+    ok, kind = is_hybrid_cut_compatible(hm_raw)
+    assert ok and kind == "hamilton"
+    plan = compile_hamilton_dqc(proc, capacities=(2, 2))
+    hm_plan = HamiltonModel.from_compiled_plan(plan)
+    ok_p, kind_p = is_hybrid_cut_compatible(hm_plan)
+    assert ok_p and kind_p == "hamilton"
+
+    # Incompatible: QW (Quantum Walk)
+    w = QW()
+    s1 = w.add_coin("q0")
+    s2 = w.add_shift(s1)
+    w.add_measurement(s2, "m0")
+    ok_qw, reason_qw = is_hybrid_cut_compatible(w)
+    assert not ok_qw and "QW" in reason_qw
+    ok_qw_h, _ = is_hybrid_cut_compatible(w.build_hdh())
+    assert not ok_qw_h
+    with pytest.raises(ValueError, match="QW"):
+        hybrid_knapsack_cutter(w, k=2, cap=2)
+    with pytest.raises(ValueError, match="QW"):
+        compute_cut(w.build_hdh(), k=2, cap=2, hybrid_cut=True)
+    with pytest.raises(ValueError, match="QW"):
+        metis_telegate(w.build_hdh(), 2, 2, hybrid_cut=True)
+
+    # Incompatible: QCA (Quantum Cellular Automata)
+    qca = QCA(topology={"A": ["B"], "B": ["A"]}, measurements={"A"}, steps=1)
+    ok_qca, reason_qca = is_hybrid_cut_compatible(qca)
+    assert not ok_qca and "QCA" in reason_qca
+    with pytest.raises(ValueError, match="QCA"):
+        hybrid_knapsack_cutter(qca, k=2, cap=1)
+    with pytest.raises(ValueError, match="QCA"):
+        compute_cut(qca.build_hdh(), k=2, cap=1, hybrid_cut=True)
+
+    # Incompatible: Circuit with unsupported 3-qubit Toffoli gate or missing rotation param
+    c_ccx = Circuit()
+    c_ccx.add_instruction("ccx", [0, 1, 2])
+    ok_ccx, reason_ccx = is_hybrid_cut_compatible(c_ccx)
+    assert not ok_ccx and "ccx" in reason_ccx
+    with pytest.raises(ValueError):
+        hybrid_knapsack_cutter(c_ccx, k=2, cap=2)
+
+    c_noparam = Circuit()
+    c_noparam.add_instruction("rzz", [0, 1])  # missing params=[theta]
+    ok_np, reason_np = is_hybrid_cut_compatible(c_noparam)
+    assert not ok_np and "gate_params" in reason_np
+
+    # Custom model opt-in via explicit edge_metadata['cut_log_gamma_sq']
+    g_custom = HDH()
+    n0 = g_custom.add_node("q0", 0)
+    n1 = g_custom.add_node("q1", 0)
+    n0p = g_custom.add_node("q0", 1)
+    n1p = g_custom.add_node("q1", 1)
+    e = g_custom.add_hyperedge({n0, n1, n0p, n1p}, NodeType.QUANTUM, name="my_custom_2q")
+    g_custom.edge_metadata[e] = {"cut_log_gamma_sq": 2.0 * math.log(1.2), "cut_alpha_locc": math.log(1.1)}
+    ok_c, kind_c = is_hybrid_cut_compatible(g_custom)
+    assert ok_c and kind_c == "custom"
+    res_c = apply_hybrid_cut(g_custom, [{n0, n0p}, {n1, n1p}], max_gamma_sq=10.0)
+    assert res_c.remaining_ebits == 0
+    assert res_c.ebits_saved == 1
+    assert hdh_cut_cost(res_c.hdh, res_c.partitions) == (0.0, 1.0)
+
+
+# ---------------------------------------------------------------------------
+# 2. Exactness vs Brute-Force Enumeration & Live HDH Cost Invariants
+# ---------------------------------------------------------------------------
+
+
+def test_knapsack_exact_vs_bruteforce_lo_and_joint_locc():
+    # 6q circuit split across 2 QPUs {0,1,2} | {3,4,5} with 6 cross-QPU gates of varying angles
+    c = Circuit()
+    angles = [0.0, 0.04, 0.12, 0.28, 0.60]
+    for idx, th in enumerate(angles):
+        c.add_instruction("rzz", [idx % 3, 3 + (idx % 3)], params=[th])
+    c.add_instruction("cx", [0, 3])
+    g = c.build_hdh()
+    p0 = {n for n in g.nodes if g.wire_of[n] in {"q0", "q1", "q2"}}
+    p1 = g.nodes - p0
+
+    for mode in ("lo", "joint_locc"):
+        res = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=100.0, cutting_mode=mode)
+        # Verify live HDH cut cost matches exactly
+        q_cost, c_cost = hdh_cut_cost(res.hdh, res.partitions)
+        assert int(round(q_cost)) == res.remaining_ebits
+        assert int(round(c_cost)) == len(res.cut_edges)
+        assert res.total_ebits == 6
+        assert res.gamma_sq <= 100.0 + 1e-9
+
+        # Compare every point on the DP Pareto frontier against exact 2^6 brute-force enumeration
+        profs = res.edge_profiles
+        brute: dict[int, float] = {}
+        for r in range(len(profs) + 1):
+            for combo in itertools.combinations(range(len(profs)), r):
+                e_saved = sum(profs[i].ebits for i in combo)
+                if mode == "lo":
+                    lg = sum(profs[i].log_gamma_sq_lo for i in combo)
+                else:
+                    a_sum = sum(profs[i].alpha_locc for i in combo)
+                    lg = 0.0 if a_sum == 0.0 else 2.0 * math.log(2.0 * math.exp(a_sum) - 1.0)
+                g2 = math.exp(lg)
+                if e_saved not in brute or g2 < brute[e_saved]:
+                    brute[e_saved] = g2
+
+        for e_saved, g2_dp in res.pareto_frontier:
+            assert g2_dp == pytest.approx(brute[e_saved], rel=1e-9, abs=1e-9)
+
+    # Zero-angle gate is cut for free (gamma_sq == 1.0 even at max_gamma_sq = 1.0!)
+    res_zero_budget = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=1.0, cutting_mode="joint_locc")
+    assert res_zero_budget.ebits_saved == 1  # only the rzz(0.0) gate
+    assert res_zero_budget.gamma_sq == pytest.approx(1.0, abs=1e-12)
+
+
+def test_joint_locc_strictly_beats_lo_on_parallel_cuts():
+    # Two parallel CX gates across QPU 0 | QPU 1:
+    #   LO:         gamma^2 = 3^4 = 81 > 60  -> can only cut 1 CX inside budget 60!
+    #   Joint-LOCC: gamma^2 = 7^2 = 49 <= 60 -> cuts BOTH CX gates inside budget 60!
+    c = Circuit()
+    c.add_instruction("cx", [0, 2])
+    c.add_instruction("cx", [1, 3])
+    g = c.build_hdh()
+    p0 = {n for n in g.nodes if g.wire_of[n] in {"q0", "q1"}}
+    p1 = g.nodes - p0
+
+    res_lo = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=60.0, cutting_mode="lo")
+    res_jl = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=60.0, cutting_mode="joint_locc")
+    assert res_lo.ebits_saved == 1 and res_lo.remaining_ebits == 1
+    assert res_jl.ebits_saved == 2 and res_jl.remaining_ebits == 0
+    assert res_jl.gamma_sq == pytest.approx(49.0, rel=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# 3. Composable Cutters, MBQC, HamiltonModel, & Heterogeneous Devices
+# ---------------------------------------------------------------------------
+
+
+def test_composable_hybrid_option_across_cutters_and_models():
+    # Circuit via compute_cut(..., hybrid_cut=True), metis_telegate(..., hybrid_cut=True),
+    # and standalone hybrid_knapsack_cutter with heterogeneous capacities and distances!
+    c = Circuit()
+    c.add_instruction("cx", [0, 1])
+    c.add_instruction("cx", [2, 3])
+    c.add_instruction("cx", [4, 5])
+    c.add_instruction("rzz", [1, 2], params=[0.08])
+    c.add_instruction("rzz", [3, 4], params=[0.05])
+    c.add_instruction("cx", [0, 5])
+
+    dist = [
+        [0.0, 1.0, 4.0],
+        [1.0, 0.0, 1.0],
+        [4.0, 1.0, 0.0],
+    ]
+    res_std = hybrid_knapsack_cutter(c, k=3, cap=[2, 2, 2], max_gamma_sq=100.0, dist=dist)
+    assert res_std.remaining_ebits < res_std.total_ebits
+    qc, cc = hdh_cut_cost(res_std.hdh, res_std.partitions)
+    assert int(round(qc)) == res_std.remaining_ebits
+    assert int(round(cc)) == len(res_std.cut_edges)
+
+    # Option directly on compute_cut (heterogeneous capacities [2, 4])
+    g_cc = c.build_hdh()
+    parts_cc, hyb_cc = compute_cut(g_cc, k=2, cap=[2, 4], hybrid_cut=True, max_gamma_sq=100.0)
+    assert hyb_cc.remaining_ebits <= hyb_cc.total_ebits
+    assert int(round(hdh_cut_cost(g_cc, parts_cc)[0])) == hyb_cc.remaining_ebits
+
+    # Option directly on metis_telegate (tests automatic wire-bin lifting!)
+    g_mt = c.build_hdh()
+    bins, hyb_mt, ok_cap, _method = metis_telegate(g_mt, 2, 3, hybrid_cut=True, max_gamma_sq=100.0)
+    assert ok_cap
+    assert len(bins) == 2
+    assert hyb_mt.remaining_ebits < hyb_mt.total_ebits
+    assert int(round(hdh_cut_cost(g_mt, hyb_mt.partitions)[0])) == hyb_mt.remaining_ebits
+
+    # MBQC pattern with 4 cross-QPU E (CZ) edges
+    m = MBQC()
+    for lbl in ("a0", "a1", "b0", "b1"):
+        m.add_operation("N", [], lbl)
+    m.add_operation("E", ["a0", "a1"], "a1")
+    m.add_operation("E", ["b0", "b1"], "b1")
+    m.add_operation("E", ["a0", "b0"], "b0")
+    m.add_operation("E", ["a1", "b1"], "b1")
+    res_m = hybrid_knapsack_cutter(m, k=2, cap=2, max_gamma_sq=100.0, cutting_mode="joint_locc")
+    assert res_m.model_kind == "mbqc"
+    assert res_m.total_ebits == 2
+    assert res_m.remaining_ebits == 0
+    assert res_m.gamma_sq == pytest.approx(49.0, rel=1e-9)
+    assert hdh_cut_cost(res_m.hdh, res_m.partitions) == (0.0, 2.0)
+
+    # HamiltonModel: m-independent cutting through the unified cutter!
+    proc = HamiltonProc(
+        4,
+        [
+            (Dyadic(1, 2), "ZZII"),
+            (Dyadic(1, 2), "IIZZ"),
+            (Dyadic(1, 3), "IZZI"),      # strong cross-cut
+            (Dyadic(1, 64), "IXXI"),     # weak cross-cut
+            (Dyadic(1, 64), "ZIIZ"),     # weak cross-cut
+        ],
+    )
+    hm = HamiltonModel(proc)
+    res_hm = hybrid_knapsack_cutter(hm, k=2, cap=2, max_gamma_sq=100.0)
+    assert res_hm.model_kind == "hamilton"
+    assert res_hm.is_m_independent
+    assert res_hm.ebits_saved >= 2
+    assert int(round(hdh_cut_cost(res_hm.hdh, res_hm.partitions)[0])) == res_hm.remaining_ebits
+
+
+# ---------------------------------------------------------------------------
+# 4. Limit & Regime Tests (Saturation, Noisy Crossover, Depth Scaling)
+# ---------------------------------------------------------------------------
+
+
+def test_limit_high_entanglement_shot_budget_saturation():
+    # Stress test: 8 qubits, 12 maximally entangling CX gates crossing QPU 0 | QPU 1.
+    # Under Joint-LOCC, cutting k CX gates costs (2^(k+1) - 1)^2:
+    #   k=1 -> 9, k=2 -> 49 <= 100, k=3 -> 225 > 100.
+    # The cutter MUST saturate cleanly at k=2 (keeping 10 CX gates entangled) and never exceed budget!
+    c = Circuit()
+    for rep in range(3):
+        for q in range(4):
+            c.add_instruction("cx", [q, 4 + q])
+    g = c.build_hdh()
+    p0 = {n for n in g.nodes if g.wire_of[n] in {"q0", "q1", "q2", "q3"}}
+    p1 = g.nodes - p0
+
+    res = apply_hybrid_cut(g, [p0, p1], max_gamma_sq=100.0, cutting_mode="joint_locc")
+    assert res.total_ebits == 12
+    assert res.ebits_saved == 2
+    assert res.remaining_ebits == 10
+    assert res.gamma_sq == pytest.approx(49.0, rel=1e-9)
+    assert all(res.hdh.edge_role[e] == EdgeRole.TELEGATE.value for e in res.entangled_edges)
+    assert all(res.hdh.phi[e] == Realisation.PREDICTED.value for e in res.cut_edges)
+
+
+def test_limit_noisy_link_fidelity_crossover():
+    # Mixed weak & medium cross-QPU rotations:
+    #   - At ultra-clean links (F = 0.9999, N = 10^4 shots), shot variance dominates -> keep more entangled!
+    #   - At noisy links (F = 0.96, N = 10^5 shots), Bell-pair error dominates -> cut aggressively!
+    c = Circuit()
+    for th in (0.05, 0.08, 0.12, 0.20, 0.30, 0.45):
+        c.add_instruction("rzz", [0, 1], params=[th])
+    g = c.build_hdh()
+    p0 = {n for n in g.nodes if g.wire_of[n] == "q0"}
+    p1 = g.nodes - p0
+
+    res_clean = apply_hybrid_cut(
+        g, [p0, p1], max_gamma_sq=1000.0, bell_fidelity=0.9999, n_shots=10_000
+    )
+    res_noisy = apply_hybrid_cut(
+        g, [p0, p1], max_gamma_sq=1000.0, bell_fidelity=0.96, n_shots=100_000
+    )
+    assert res_clean.selected_by == "noisy_rmse"
+    assert res_noisy.selected_by == "noisy_rmse"
+    assert res_noisy.ebits_saved > res_clean.ebits_saved
+    assert res_noisy.remaining_ebits < res_clean.remaining_ebits
+
+
+def test_limit_hamiltonian_m_independent_vs_gate_level_depth_blowup():
+    # Same 4-qubit Hamiltonian with 3 weak cross-cut terms:
+    #   - HamiltonModel cuts all 3 weak terms with m-independent Gamma^2 <= 100 (0 remaining ebits!)
+    #   - Gate-level Trotterized Circuit (CNOT ladders repeated 2 steps = 12 cross-QPU CX gates!)
+    #     is NOT m-independent and saturates at only 2 cut CX gates inside Gamma^2 <= 100!
+    proc = HamiltonProc(
+        4,
+        [
+            (Dyadic(1, 3), "ZZII"),
+            (Dyadic(1, 3), "IIZZ"),
+            (Dyadic(1, 64), "IZZI"),
+            (Dyadic(1, 64), "IXXI"),
+            (Dyadic(1, 64), "ZIIZ"),
+        ],
+    )
+    hm = HamiltonModel(proc)
+    g_hm = hm.build_hdh()
+    p0_hm = {n for n in g_hm.nodes if g_hm.wire_of[n] in {"q0", "q1"}}
+    p1_hm = g_hm.nodes - p0_hm
+    res_hm = apply_hybrid_cut(g_hm, [p0_hm, p1_hm], max_gamma_sq=100.0)
+    assert res_hm.is_m_independent
+    assert res_hm.remaining_ebits == 0
+
+    # Gate-level Trotterization (level=1 -> 2 repeated steps of CNOT ladders)
+    step_circ = trotter_step_to_hdh_circuit(proc, level=1)
+    c_multi = Circuit()
+    for _ in range(2):
+        for name, qargs, cargs, mflags, cflag, params in step_circ.instructions:
+            c_multi.add_instruction(name, qargs, cargs, mflags, cflag, params)
+    g_c = c_multi.build_hdh()
+    p0_c = {n for n in g_c.nodes if g_c.wire_of[n] in {"q0", "q1"}}
+    p1_c = g_c.nodes - p0_c
+    res_c = apply_hybrid_cut(g_c, [p0_c, p1_c], max_gamma_sq=100.0)
+    assert not res_c.is_m_independent
+    assert res_c.remaining_ebits > 0
+    assert res_c.total_ebits > res_hm.total_ebits
