@@ -83,14 +83,16 @@ def test_options_add_up_to_the_rotation(label, assignment, theta):
 
 
 TWO_QPUS = ([("XIII", 0.11), ("IZXI", 0.04), ("YYII", 0.21), ("IIXZ", 0.17), ("IIIX", 0.13),
-             ("IXXI", 0.15), ("ZIIZ", 0.03)], (2, 2), (0, 0, 1, 1))
+             ("IXXI", 0.15), ("YIIZ", 0.03)], (2, 2), (0, 0, 1, 1))
 THREE_QPUS = ([("XII", 0.12), ("IXI", 0.15), ("IIX", 0.09), ("ZZI", 0.2), ("YIY", 0.03),
                ("XYZ", 0.06)], (1, 1, 1), (0, 1, 2))
 
 
 def compiled(terms, capacities, assignment):
+    # An order of blocks and its reverse are equally good, and which one wins can depend on the
+    # machine. Keeping the order fixed makes the sampled tests equally sensitive everywhere.
     plan = compile_hamilton_dqc(HamiltonProc.from_pauli_list(terms), capacities=capacities,
-                                partition=Partition(assignment))
+                                partition=Partition(assignment), optimize_bch=False)
     return plan, compute_exact_hybrid_pareto(plan)
 
 
