@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional, Set, Tuple, Union
+from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 import math
 import sys
 import os
@@ -73,6 +73,45 @@ def _name_and_angles(gate: Union[cirq.Gate, cirq.Operation]) -> Tuple[str, Optio
         return rotation, [-angle, 0.0] if rotation == "xx_plus_yy" else [angle]
     return general_gate(matrix) or (own_name, None)
 
+def _expand(operations: Iterable[cirq.Operation]) -> Iterator[cirq.Operation]:
+    """The operations, with those of each sub-circuit in its place.
+
+    If the sub-circuit has a condition, each of them gets it.
+    """
+    for op in operations:
+        inner = op.without_classical_controls().untagged
+        if isinstance(inner, cirq.CircuitOperation):
+            for part in _expand(inner.mapped_circuit().all_operations()):
+                yield part.with_classical_controls(*op.classical_controls)
+        else:
+            yield op
+
+
+def _condition_bit(
+    conditions: Iterable[cirq.Condition], results: Dict[cirq.MeasurementKey, List[List[int]]]
+) -> int:
+    """The bit that has to be 1 for an operation to happen.
+
+    Raises:
+        NotImplementedError: If there isn't just one such bit, because an HDH can't store it.
+    """
+    condition, *others = conditions
+    if others or type(condition) is not cirq.KeyCondition:
+        raise NotImplementedError(
+            "An HDH can only store a condition on the key of one measurement, as in "
+            "`with_classical_controls('m')`, not several conditions or an expression."
+        )
+    measured = results.get(condition.key)
+    if not measured:
+        raise ValueError(f"A gate depends on '{condition.key}', which isn't measured before it.")
+    bits = measured[condition.index]
+    if len(bits) > 1:
+        raise NotImplementedError(
+            f"A gate depends on '{condition.key}', which measures {len(bits)} qubits. An HDH can "
+            f"only store a condition on one."
+        )
+    return bits[0]
+
 # -------- main --------
 
 def from_cirq(c: cirq.Circuit) -> HDH:
@@ -83,10 +122,12 @@ def from_cirq(c: cirq.Circuit) -> HDH:
     measurement goes to the classical bit with the same number as the qubit,
     and those of later measurements to new bits after the last qubit's.
 
+    `with_classical_controls` is supported for the key of a measurement of one
+    qubit, e.g. ``cirq.X(b).with_classical_controls("m")``.
+
     Raises:
-        NotImplementedError: If a gate depends on a measurement, or a
-            measurement changes its result (``invert_mask`` or
-            ``confusion_map``).
+        NotImplementedError: For any other condition, or if a measurement
+            changes its result (``invert_mask`` or ``confusion_map``).
 
     Examples:
         >>> import cirq
@@ -95,17 +136,16 @@ def from_cirq(c: cirq.Circuit) -> HDH:
         >>> from_cirq(circuit).get_num_qubits()
         2
     """
-    c = cirq.unroll_circuit_op(c, deep=True, tags_to_check=None)
     circuit = Circuit()
     qmap = _qubit_index_map(c)
     used_bits: Set[int] = set()
     next_bit = len(qmap)
+    results: Dict[cirq.MeasurementKey, List[List[int]]] = {}  # the bits of each measurement
 
-    for op in c.all_operations():
-        if cirq.control_keys(op):
-            raise NotImplementedError(
-                f"'{op}' depends on a measurement, which from_cirq doesn't support yet."
-            )
+    for op in _expand(c.all_operations()):
+        conditions = op.classical_controls
+        op = op.without_classical_controls()
+        when = {"bits": [_condition_bit(conditions, results)], "cond_flag": "p"} if conditions else {}
         qubits = [qmap[q] for q in op.qubits]
         gate = op.untagged if op.gate is None else op.gate
 
@@ -124,11 +164,12 @@ def from_cirq(c: cirq.Circuit) -> HDH:
                     bits.append(q)
                     used_bits.add(q)
             circuit.add_instruction("measure", qubits, bits)
+            results.setdefault(gate.mkey, []).append(bits)
         elif isinstance(gate, (cirq.IdentityGate, cirq.WaitGate)):
             for q in qubits:  # separately, because they don't link the qubits
-                circuit.add_instruction("id", [q])
+                circuit.add_instruction("id", [q], **when)
         else:
             name, angles = _name_and_angles(gate)
-            circuit.add_instruction(name, qubits, params=angles)
+            circuit.add_instruction(name, qubits, params=angles, **when)
 
     return circuit.build_hdh()

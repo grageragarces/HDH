@@ -11,7 +11,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from qiskit.circuit import ControlledGate
+from qiskit.circuit import ControlledGate, Instruction
 from qiskit.circuit.library import get_standard_gate_name_mapping
 from qiskit.quantum_info import Operator
 from qiskit.synthesis import OneQubitEulerDecomposer
@@ -51,16 +51,48 @@ _QISKIT_NAMES = {
     "zz": "rzz",
 }
 
+# Qiskit's standard gates by name, and reset. A delay and a global phase act on no state, and a
+# measurement is converted separately.
+_STANDARD_GATES = {
+    name: gate for name, gate in get_standard_gate_name_mapping().items()
+    if name not in {"measure", "delay", "global_phase"}
+}
+
 
 def qiskit_name(name: str) -> str:
     """Qiskit's name for a gate, or the name itself if it isn't a known alternative."""
     return _QISKIT_NAMES.get(name, name)
 
 
-@lru_cache(maxsize=None)
 def is_standard(name: str) -> bool:
     """Whether Qiskit's standard library has the gate, under any SDK's name."""
-    return qiskit_name(name).partition("_o")[0] in get_standard_gate_name_mapping()
+    return qiskit_name(name).partition("_o")[0] in _STANDARD_GATES
+
+
+def standard_gate(
+    name: str, params: Optional[Sequence[float]], n_qubits: int
+) -> Optional[Instruction]:
+    """The Qiskit gate with this name, or None if Qiskit's standard library doesn't have it.
+
+    Raises:
+        ValueError: If the angles of the gate are missing, or there are too many or too few.
+    """
+    if name == "rot":  # PennyLane's: a `u` with its angles in another order, and a global phase
+        phi, theta, omega = angles_for(name, params, 3)
+        name, params = "u", [theta, omega, phi]
+    gate = _STANDARD_GATES.get(qiskit_name(name))
+    options = {}
+    if gate is None:
+        # Qiskit adds e.g. "_o0" to the name of a gate triggered by a control being 0.
+        base, _, state = qiskit_name(name).rpartition("_o")
+        gate = _STANDARD_GATES.get(base)
+        if not isinstance(gate, ControlledGate) or not state.isdigit():
+            return None
+        options["ctrl_state"] = int(state)
+    if gate.num_qubits != n_qubits:
+        return None
+    angles = angles_for(name, params, len(gate.params))
+    return gate.base_class(*angles, **options) if angles or options else gate
 
 
 def angles_for(name: str, params: Optional[Sequence[float]], count: int) -> List[float]:
@@ -102,8 +134,8 @@ def _key(matrix: np.ndarray) -> bytes:
 def _fixed_gates() -> Dict[bytes, str]:
     """Qiskit's standard gates without angles, by their matrix."""
     found = {}
-    for name, gate in get_standard_gate_name_mapping().items():
-        if gate.params or gate.num_qubits > 3 or name in {"measure", "reset", "delay"}:
+    for name, gate in _STANDARD_GATES.items():
+        if gate.params or gate.num_qubits > 3 or name == "reset":
             continue
         versions = [gate]
         if isinstance(gate, ControlledGate):

@@ -259,8 +259,9 @@ def test_pennylane_to_qiskit_is_right_or_gives_an_error(gate):
     except NotImplementedError:
         assert gate.name not in COMMON_IN_PENNYLANE
     else:
+        same = same_effect if gate.name == "Rot" else same_matrix
         # Qiskit puts the first qubit last.
-        assert same_matrix(Operator(converted.reverse_bits()).data, matrix(gate, qubits))
+        assert same(Operator(converted.reverse_bits()).data, matrix(gate, qubits))
 
 
 COMMON_IN_PENNYLANE = {
@@ -271,24 +272,86 @@ COMMON_IN_PENNYLANE = {
 }
 
 
-@pytest.mark.parametrize("gate", qiskit_gates(), ids=lambda gate: gate.name)
-def test_qiskit_to_pennylane_is_right_or_gives_an_error(gate):
-    circuit = circuit_of(gate)
+def qiskit_gates_and_open_controls():
+    """Also the gates triggered by a control being 0."""
+    for gate in qiskit_gates():
+        yield gate
+        if isinstance(gate, ControlledGate):
+            for state in range(2**gate.num_ctrl_qubits - 1):
+                yield gate.base_class(*gate.params, ctrl_state=state)
+
+
+@pytest.mark.parametrize("gate", qiskit_gates_and_open_controls(), ids=lambda gate: gate.name)
+def test_every_qiskit_gate_converts_to_pennylane_and_back(gate):
+    pytest.importorskip("pennylane")
+    from hdh.converters.pennylane_converter import from_pennylane
+
+    circuit = circuit_of(gate, list(reversed(range(gate.num_qubits))))
+    expected = Operator(circuit.reverse_bits()).data
+    converted = to_pennylane(from_qiskit(circuit))
+    assert len(converted.operations) == 1
+    assert same_matrix(matrix(converted, gate.num_qubits), expected)
     try:
-        converted = to_pennylane(from_qiskit(circuit))
+        back = to_qiskit(from_pennylane(converted))
     except NotImplementedError:
-        assert gate.name not in COMMON_IN_QISKIT
+        # PennyLane only has a matrix for these, and an HDH doesn't store matrices.
+        assert gate.num_qubits > 3 or gate.base_class.__name__ in {
+            "RZXGate", "XXPlusYYGate", "XXMinusYYGate"
+        }
     else:
-        assert same_matrix(
-            matrix(converted, gate.num_qubits), Operator(circuit.reverse_bits()).data
-        )
+        # PennyLane numbers the wires in the order they first appear.
+        numbers = {wire: i for i, wire in enumerate(converted.wires)}
+        order = [numbers[q] for q in range(gate.num_qubits)]
+        restored = QuantumCircuit(gate.num_qubits)
+        restored.compose(back, [order.index(i) for i in range(gate.num_qubits)], inplace=True)
+        assert same_effect(Operator(restored.reverse_bits()).data, expected)
 
 
-COMMON_IN_QISKIT = {
-    "id", "h", "x", "y", "z", "s", "sdg", "t", "tdg", "sx", "sxdg", "rx", "ry", "rz", "p", "u",
-    "u1", "u2", "u3", "cx", "cy", "cz", "ch", "swap", "iswap", "ecr", "crx", "cry", "crz", "cp",
-    "cu1", "rxx", "ryy", "rzz", "ccx", "ccz", "cswap",
-}
+def test_changed_pennylane_gates_get_the_name_of_the_gate_they_are_equal_to():
+    qml = pytest.importorskip("pennylane")
+    from hdh.converters.pennylane_converter import from_pennylane
+
+    def program():
+        qml.ctrl(qml.S(1), control=0)
+        qml.ctrl(qml.Hadamard(1), control=0, control_values=[0])
+        qml.MultiControlledX([0, 1, 2], control_values=[0, 1])
+        qml.pow(qml.PauliX(0), 0.5)
+        qml.QubitUnitary(np.diag([1, 1j]), wires=0)
+        qml.adjoint(qml.RX(0.3, 0))
+        qml.Rot(0.3, 0.5, 0.7, 0)
+
+    script = qml.tape.make_qscript(program)()
+    converted = to_qiskit(from_pennylane(script))
+    names = [step.operation.name for step in converted.data]
+    assert names == ["cs", "ch_o0", "ccx_o2", "sx", "s", "u", "u"]
+    assert same_effect(Operator(converted.reverse_bits()).data, matrix(script, 3))
+
+
+def test_a_pennylane_matrix_can_be_imported():
+    """It crashed, so the circuit couldn't be partitioned either."""
+    qml = pytest.importorskip("pennylane")
+    from hdh.converters.pennylane_converter import from_pennylane
+
+    unitary = np.array(Operator.from_label("XY").data @ np.diag([1, 1, 1, 1j]))
+    hdh = from_pennylane(qml.tape.QuantumScript([qml.QubitUnitary(unitary, wires=[0, 1])]))
+    assert hdh.get_num_qubits() == 2
+    with pytest.raises(NotImplementedError, match="'qubitunitary'"):
+        to_qiskit(hdh)
+
+
+def test_pennylane_barriers_and_identities_do_not_link_qubits():
+    qml = pytest.importorskip("pennylane")
+    from hdh.converters.pennylane_converter import from_pennylane
+
+    def program():
+        qml.Hadamard(0)
+        qml.Barrier(wires=[0, 1])
+        qml.Identity(wires=[0, 1])
+        qml.Hadamard(1)
+
+    hdh = from_pennylane(qml.tape.make_qscript(program)())
+    assert all(len({hdh.wire_of[node] for node in edge}) == 1 for edge in hdh.hyperedges)
+    assert [s.operation.name for s in to_qiskit(hdh).data].count("h") == 2
 
 
 # --- Cirq ---
@@ -424,10 +487,7 @@ def test_what_an_hdh_cannot_store_from_cirq_gives_an_error():
     cirq = pytest.importorskip("cirq")
     from hdh.converters import from_cirq
 
-    a, b = cirq.LineQubit.range(2)
-    conditional = cirq.Circuit(cirq.measure(a, key="m"), cirq.X(b).with_classical_controls("m"))
-    with pytest.raises(NotImplementedError, match="depends on a measurement"):
-        from_cirq(conditional)
+    a = cirq.LineQubit(0)
     noisy = {(0,): np.array([[0.9, 0.1], [0.2, 0.8]])}
     for option in ({"invert_mask": (True,)}, {"confusion_map": noisy}):
         with pytest.raises(NotImplementedError, match="changes its result"):
