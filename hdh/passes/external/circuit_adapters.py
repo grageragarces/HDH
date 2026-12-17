@@ -429,6 +429,16 @@ def run_pennylane_qcut(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
     )
 
 
+def _check_pennylane_qcut() -> Tuple[bool, str]:
+    ok_pl, msg_pl = _check_import("pennylane")
+    if not ok_pl:
+        return False, msg_pl
+    ok_kh, _ = _check_import("kahypar")
+    if not ok_kh:
+        return False, "pennylane_qcut requires `kahypar` for `qml.qcut.find_and_place_cuts`."
+    return True, "installed"
+
+
 def register_circuit_adapters() -> None:
     register_cutter(
         CutterSpec(
@@ -499,6 +509,6 @@ def register_circuit_adapters() -> None:
             isolated_env=False,
             description="PennyLane automatic graph-based wire cutting (`qml.qcut.find_and_place_cuts`).",
             runner=run_pennylane_qcut,
-            availability=lambda: _check_import("pennylane"),
+            availability=_check_pennylane_qcut,
         )
     )
