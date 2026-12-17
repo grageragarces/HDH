@@ -91,7 +91,7 @@ def _mk_op(name: str, params: Optional[Sequence[float]], wires: List[int]):
     common = qiskit_name(name)
     if common in _FROM_QISKIT:
         return _FROM_QISKIT[common](*angles_for(name, params, _ANGLES.get(common, 0)), wires=wires)
-    gate = _OWN_GATES.get(name)
+    gate = _OWN_GATES.get(name) or _OWN_GATES.get(common)
     if gate is None:
         raise cannot_rebuild(name, len(wires), "PennyLane")
     return gate(*angles_for(name, params, gate.num_params), wires=wires)
@@ -182,7 +182,8 @@ def to_pennylane(hdh: HDH) -> QuantumScript:
         NotImplementedError: If the HDH isn't of a circuit, e.g. a measurement
             pattern or a quantum walk, if PennyLane doesn't have one of its
             gates, or if a gate depends on a bit that isn't measured before it.
-        ValueError: If a gate has the wrong number of angles or qubits.
+        ValueError: If the angles of a gate are missing, or it has the wrong
+            number of angles or qubits.
 
     Examples:
         >>> import pennylane as qml

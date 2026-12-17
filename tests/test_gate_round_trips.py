@@ -1,7 +1,7 @@
 """
-Gates survive the trip through an HDH, or give an error (#106).
+Gates survive the trip through an HDH, or give an error (#106, #108).
 
-The gates come from Qiskit's and PennyLane's own lists, so new ones are covered too. Each one is
+The gates come from each SDK's own list, so new ones are covered too. Each one is
 compared by its matrix: a missing or changed gate would give a circuit that computes something else.
 """
 
@@ -10,7 +10,7 @@ import inspect
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
-from qiskit.circuit import ControlledGate
+from qiskit.circuit import ControlledGate, Parameter
 from qiskit.circuit.library import get_standard_gate_name_mapping
 from qiskit.quantum_info import Operator
 
@@ -36,6 +36,11 @@ def circuit_of(gate, qubits=None):
 
 def same_matrix(a, b):
     return np.shape(a) == np.shape(b) and np.allclose(a, b, atol=1e-7)
+
+
+def same_effect(a, b):
+    """Whether two matrices are equal up to a global phase, which can't be measured."""
+    return np.shape(a) == np.shape(b) and abs(np.vdot(a, b)) == pytest.approx(len(a), abs=1e-7)
 
 
 # --- Qiskit ---
@@ -114,12 +119,16 @@ def test_the_wrong_number_of_angles_gives_an_error(convert):
         convert(circuit.build_hdh())
 
 
-@pytest.mark.parametrize("convert", [to_qiskit, to_pennylane])
-def test_a_missing_angle_gives_a_warning(convert):
-    circuit = Circuit()
-    circuit.add_instruction("rx", [0])
-    with pytest.warns(UserWarning, match="'rx'.*angle"):
-        convert(circuit.build_hdh())
+@pytest.mark.parametrize("convert", [to_qiskit, to_partitions, to_pennylane])
+def test_a_missing_angle_gives_an_error(convert):
+    """It was set to 0, which gives a circuit that computes something else."""
+    by_hand = Circuit()
+    by_hand.add_instruction("rx", [0])
+    without_a_value = QuantumCircuit(1)
+    without_a_value.rx(Parameter("a"), 0)
+    for hdh in (by_hand.build_hdh(), from_qiskit(without_a_value)):
+        with pytest.raises(ValueError, match="doesn't have the angles of gate 'rx'"):
+            convert(hdh)
 
 
 @pytest.mark.parametrize("convert", [to_qiskit, to_pennylane])
@@ -280,3 +289,257 @@ COMMON_IN_QISKIT = {
     "u1", "u2", "u3", "cx", "cy", "cz", "ch", "swap", "iswap", "ecr", "crx", "cry", "crz", "cp",
     "cu1", "rxx", "ryy", "rzz", "ccx", "ccz", "cswap",
 }
+
+
+# --- Cirq ---
+
+
+def cirq_gates():
+    """Every gate that Cirq has ready to use, and several powers of each kind that has them."""
+    try:
+        import cirq
+    except ImportError:
+        return
+    found = [gate for _, gate in inspect.getmembers(cirq) if isinstance(gate, cirq.Gate)]
+    for _, cls in inspect.getmembers(cirq, inspect.isclass):
+        if issubclass(cls, cirq.EigenGate):
+            for power in (1, -1, 0.5, -0.5, 0.25, -0.25, 0.3, 1.7, 3):
+                try:
+                    found += [cls(exponent=power), cls(exponent=power, global_shift=-0.5)]
+                except TypeError:  # rx, ry, rz and ms take an angle
+                    break
+    found += [cirq.rx(0.3), cirq.ry(0.3), cirq.rz(0.3), cirq.rx(np.pi), cirq.ms(0.3)]
+    found += [
+        cirq.PhasedXPowGate(phase_exponent=0.2, exponent=0.3),
+        cirq.PhasedXZGate(x_exponent=0.2, z_exponent=0.3, axis_phase_exponent=0.4),
+        cirq.FSimGate(0.3, 0.5),
+        cirq.MatrixGate(cirq.testing.random_unitary(2, random_state=1)),
+        cirq.MatrixGate(cirq.testing.random_unitary(4, random_state=1)),
+        cirq.ControlledGate(cirq.H),
+        cirq.ControlledGate(cirq.rx(0.3)),
+        cirq.ControlledGate(cirq.X, control_values=[0]),
+        cirq.ControlledGate(cirq.Y**0.3, control_values=[0]),
+        cirq.ControlledGate(cirq.X, num_controls=3),
+    ]
+    yield from found
+
+
+def matrix_after(convert, hdh):
+    """The matrix of a converted circuit, with the first qubit first as in Cirq and Braket."""
+    converted = convert(hdh)
+    if isinstance(converted, QuantumCircuit):
+        return Operator(converted.reverse_bits()).data
+    return matrix(converted, hdh.get_num_qubits())
+
+
+@pytest.mark.parametrize("convert", [to_qiskit, to_pennylane])
+@pytest.mark.parametrize("gate", cirq_gates(), ids=lambda gate: repr(gate).splitlines()[0])
+def test_cirq_to_other_sdks_is_right_or_gives_an_error(gate, convert):
+    import cirq
+    from hdh.converters import from_cirq
+
+    qubits = cirq.LineQubit.range(cirq.num_qubits(gate))
+    circuit = cirq.Circuit(gate(*reversed(qubits)))  # the order of the qubits matters
+    try:
+        converted = matrix_after(convert, from_cirq(circuit))
+    except NotImplementedError:
+        if convert is to_qiskit:
+            # Qiskit has no gate for these: powers of swap and of gates on three qubits, fSim,
+            # phased iSwap, a matrix on two qubits, three controls, and CCY.
+            assert isinstance(gate, (
+                cirq.SwapPowGate, cirq.CCXPowGate, cirq.CCYPowGate, cirq.CCZPowGate,
+                cirq.FSimGate, cirq.PhasedISwapPowGate, cirq.MatrixGate, cirq.ControlledGate,
+                cirq.CliffordGate,
+            ))
+        assert len(qubits) > 1
+        assert gate not in (cirq.CX, cirq.CZ, cirq.SWAP, cirq.ISWAP, cirq.CCX, cirq.CSWAP)
+    else:
+        assert same_effect(converted, circuit.unitary(qubit_order=qubits))
+
+
+def test_cirq_gates_get_the_name_of_the_gate_that_is_applied():
+    cirq = pytest.importorskip("cirq")
+    from hdh.converters import from_cirq
+
+    q = cirq.LineQubit(0)
+    gates = [cirq.T, cirq.S**-1, cirq.X**0.5, cirq.X**3, cirq.rx(0.3), cirq.Y**0.3]
+    converted = to_qiskit(from_cirq(cirq.Circuit(gate(q) for gate in gates)))
+    assert [step.operation.name for step in converted.data] == ["t", "sdg", "sx", "x", "rx", "ry"]
+
+
+def test_a_cirq_gate_of_your_own_is_not_taken_for_a_standard_one():
+    cirq = pytest.importorskip("cirq")
+    from hdh.converters import from_cirq
+
+    class ISWAP(cirq.Gate):  # the name of a standard gate, but another matrix
+        def _num_qubits_(self):
+            return 2
+
+        def _unitary_(self):
+            return cirq.unitary(cirq.SWAP**0.5)
+
+    circuit = cirq.Circuit(ISWAP()(*cirq.LineQubit.range(2)))
+    with pytest.raises(NotImplementedError, match="can't be rebuilt"):
+        to_qiskit(from_cirq(circuit))
+
+
+def test_cirq_subcircuits_are_expanded():
+    cirq = pytest.importorskip("cirq")
+    from hdh.converters import from_cirq
+
+    a, b = cirq.LineQubit.range(2)
+    inner = cirq.CircuitOperation(cirq.FrozenCircuit(cirq.H(a), cirq.CNOT(a, b)), repetitions=2)
+    circuit = cirq.Circuit(cirq.CircuitOperation(cirq.FrozenCircuit(inner, cirq.T(b))))
+    converted = to_qiskit(from_cirq(circuit))
+    assert [s.operation.name for s in converted.data] == ["h", "cx", "h", "cx", "t"]
+    assert same_effect(Operator(converted.reverse_bits()).data, circuit.unitary())
+
+
+def test_cirq_resets_and_repeated_measurements_are_kept():
+    """Both results of a qubit went to the same bit, so the first one was lost."""
+    cirq = pytest.importorskip("cirq")
+    from hdh.converters import from_cirq
+
+    a, b = cirq.LineQubit.range(2)
+    circuit = cirq.Circuit(
+        cirq.X(b), cirq.measure(b, key="first"), cirq.reset(b), cirq.measure(a, b, key="second")
+    )
+    converted = to_qiskit(from_cirq(circuit))
+    on_b = [s for s in converted.data if converted.find_bit(s.qubits[0]).index == 1]
+    assert [s.operation.name for s in on_b] == ["x", "measure", "reset", "measure"]
+    measured = [s.clbits[0] for s in converted.data if s.operation.name == "measure"]
+    assert len(set(measured)) == 3
+
+
+def test_cirq_identities_do_not_link_qubits():
+    cirq = pytest.importorskip("cirq")
+    from hdh.converters import from_cirq
+
+    qubits = cirq.LineQubit.range(2)
+    hdh = from_cirq(cirq.Circuit(cirq.IdentityGate(2)(*qubits), cirq.wait(*qubits, nanos=5)))
+    assert all(len({hdh.wire_of[node] for node in edge}) == 1 for edge in hdh.hyperedges)
+
+
+def test_what_an_hdh_cannot_store_from_cirq_gives_an_error():
+    cirq = pytest.importorskip("cirq")
+    from hdh.converters import from_cirq
+
+    a, b = cirq.LineQubit.range(2)
+    conditional = cirq.Circuit(cirq.measure(a, key="m"), cirq.X(b).with_classical_controls("m"))
+    with pytest.raises(NotImplementedError, match="depends on a measurement"):
+        from_cirq(conditional)
+    noisy = {(0,): np.array([[0.9, 0.1], [0.2, 0.8]])}
+    for option in ({"invert_mask": (True,)}, {"confusion_map": noisy}):
+        with pytest.raises(NotImplementedError, match="changes its result"):
+            from_cirq(cirq.Circuit(cirq.measure(a, key="m", **option)))
+
+
+def test_a_cirq_gate_on_a_three_level_system_is_not_taken_for_one_on_a_qubit():
+    cirq = pytest.importorskip("cirq")
+    from hdh.converters import from_cirq
+
+    circuit = cirq.Circuit(cirq.XPowGate(dimension=3)(cirq.LineQid(0, dimension=3)))
+    with pytest.raises(NotImplementedError, match="can't be rebuilt"):
+        to_qiskit(from_cirq(circuit))
+
+
+def test_a_cirq_angle_without_a_value_gives_an_error():
+    cirq = pytest.importorskip("cirq")
+    import sympy
+    from hdh.converters import from_cirq
+
+    hdh = from_cirq(cirq.Circuit(cirq.X(cirq.LineQubit(0)) ** sympy.Symbol("t")))
+    with pytest.raises(ValueError, match="angles of gate 'rx'"):
+        to_qiskit(hdh)
+
+
+# --- Braket ---
+
+# The gates of Braket that Qiskit doesn't have.
+ONLY_IN_BRAKET = {"MS", "PSwap", "XY", "CPhaseShift00"}
+
+
+def braket_instructions():
+    """Every Braket gate, alone and with each option that changes it."""
+    try:
+        from braket.circuits import Gate, Instruction
+    except ImportError:
+        return
+    for name, cls in inspect.getmembers(Gate, inspect.isclass):
+        qubits = cls.fixed_qubit_count() if issubclass(cls, Gate) else None
+        if not isinstance(qubits, int) or not qubits:  # any number of qubits, or a global phase
+            continue
+        count = sum(a.startswith("angle") for a in inspect.signature(cls).parameters)
+        gate, target = cls(*ANGLES[:count]), list(reversed(range(qubits)))
+        yield pytest.param(Instruction(gate, target), id=name)
+        for options in ({"power": 0.5}, {"power": -1}, {"control": [qubits]},
+                        {"control": [qubits], "control_state": [0]},
+                        {"control": [qubits], "power": 0.3},
+                        {"control": [qubits + 1, qubits], "control_state": [1, 0]}):
+            yield pytest.param(Instruction(gate, target, **options), id=f"{name}-{options}")
+
+
+@pytest.mark.parametrize("convert", [to_qiskit, to_pennylane])
+@pytest.mark.parametrize("instruction", braket_instructions())
+def test_braket_to_other_sdks_is_right_or_gives_an_error(instruction, convert):
+    from braket.circuits import Circuit as BraketCircuit
+    from hdh.converters import from_braket
+
+    circuit = BraketCircuit([instruction])
+    hdh = from_braket(circuit)
+    assert hdh.get_num_qubits() == len(circuit.qubits)
+    try:
+        converted = matrix_after(convert, hdh)
+    except NotImplementedError:
+        assert len(circuit.qubits) > 1
+        if convert is to_qiskit:
+            # One qubit with a control always works. So do Braket's plain gates, but for a few.
+            assert (len(instruction.control), len(instruction.target)) != (1, 1)
+            if not instruction.control and instruction.power == 1:
+                assert instruction.operator.name in ONLY_IN_BRAKET
+    else:
+        assert same_effect(converted, circuit.to_unitary())
+
+
+def test_a_braket_control_counts_as_a_link_between_devices():
+    """The control was dropped, so partitioning didn't see that the gate joins two qubits."""
+    pytest.importorskip("braket.circuits")
+    from braket.circuits import Circuit as BraketCircuit
+    from hdh.converters import from_braket
+    from hdh.passes.cut import cost
+
+    def links(circuit):
+        hdh = from_braket(circuit)
+        first = {node for node in hdh.nodes if hdh.wire_of[node] == "q0"}
+        return cost(hdh, [first, hdh.nodes - first])
+
+    assert links(BraketCircuit().x(1, control=0)) == links(BraketCircuit().cnot(0, 1)) != (0, 0)
+
+
+def test_a_braket_matrix_is_recognised_if_qiskit_has_the_gate():
+    pytest.importorskip("braket.circuits")
+    from braket.circuits import Circuit as BraketCircuit
+    from hdh.converters import from_braket
+
+    def convert(unitary, targets):
+        circuit = BraketCircuit().unitary(matrix=np.array(unitary, dtype=complex), targets=targets)
+        return [step.operation.name for step in to_qiskit(from_braket(circuit)).data]
+
+    assert convert(np.diag([1, 1j]), [0]) == ["s"]
+    assert convert(np.eye(4)[[0, 1, 3, 2]], [0, 1]) == ["cx"]
+    assert convert(np.diag([1, np.exp(0.3j)]), [0]) == ["u"]
+    with pytest.raises(NotImplementedError, match="'unitary'"):
+        convert(np.eye(4)[[3, 1, 2, 0]] * np.array([1, 1j, 1, 1]), [0, 1])
+
+
+def test_a_braket_angle_without_a_value_gives_an_error():
+    pytest.importorskip("braket.circuits")
+    from braket.circuits import Circuit as BraketCircuit, FreeParameter
+    from hdh.converters import from_braket
+
+    for circuit in (
+        BraketCircuit().rx(0, FreeParameter("a")),
+        BraketCircuit().rx(0, FreeParameter("a"), control=1),
+    ):
+        with pytest.raises(ValueError, match="angles of gate"):
+            to_qiskit(from_braket(circuit))
