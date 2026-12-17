@@ -533,6 +533,17 @@ def koenig_bipartite_mvc(
     return cover
 
 
+def _merge_repeated_edges(
+    edges: Sequence[Tuple[int, int, float]]
+) -> List[Tuple[int, int, float]]:
+    """Add up the weights of edges listed more than once, in either direction."""
+    weights: Dict[Tuple[int, int], float] = {}
+    for u, v, w in edges:
+        key = (min(int(u), int(v)), max(int(u), int(v)))
+        weights[key] = weights.get(key, 0.0) + float(w)
+    return [(u, v, w) for (u, v), w in weights.items() if abs(w) > 1e-12]
+
+
 def _hamming_bit_width(size: int) -> int:
     """Binary bit-width ceil(log2(size + 1)) for local Hamming weight in {0, ..., size}."""
     if size <= 0:
@@ -617,9 +628,12 @@ def optimize_dense_qaoa_partition(
     QPUs while the dense all-to-all core is executed in O(K log n) Bell pairs. Runs fast
     O(n^2) 2-opt cut refinement followed by incremental exact-MVC swap polishing.
     """
+    if sum(capacities) < n_qubits:
+        raise ValueError(f"Total capacity {sum(capacities)} < n_qubits {n_qubits}")
     K = len(capacities)
     if K <= 1:
         return Partition(tuple(0 for _ in range(n_qubits)))
+    edges = _merge_repeated_edges(edges)
     weights = {round(float(w), 6) for _, _, w in edges if abs(w) > 1e-12}
     is_uniform = len(weights) == 1
     max_edges = n_qubits * (n_qubits - 1) // 2
@@ -777,17 +791,17 @@ def build_qaoa_parametric_ansatz(
 
     caps = tuple(int(c) for c in capacities)
     K = len(caps)
+    nonzero_edges = _merge_repeated_edges(edges)
     if partition is None:
         partition = optimize_dense_qaoa_partition(
-            n_qubits, edges, caps, dense_compression=dense_compression
+            n_qubits, nonzero_edges, caps, dense_compression=dense_compression
         )
 
     qpu_nodes: List[List[int]] = [[] for _ in range(K)]
     for q in range(n_qubits):
         qpu_nodes[partition.assignment[q]].append(q)
 
-    # Deduplicate / inspect uniform-weight property for exact Hamming-weight complement compression
-    nonzero_edges = [(int(u), int(v), float(w)) for u, v, w in edges if abs(w) > 1e-12]
+    # The Hamming-weight compression only applies when all edges have the same weight
     uniq_weights = {round(w, 9) for _, _, w in nonzero_edges}
     is_uniform = len(uniq_weights) == 1 and len(nonzero_edges) > 0
     uniform_w = next(iter(uniq_weights)) if is_uniform else 0.0
