@@ -2,7 +2,7 @@ from typing import List, Tuple, Optional, Set, Dict, Literal
 import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-from hdh.hdh import HDH
+from hdh.hdh import HDH, Hyperedge, NodeID
 
 class Circuit:
     """Gate-model circuit builder: record gates in order, then call `build_hdh`.
@@ -117,13 +117,46 @@ class Circuit:
             params=params,
         )
 
+    @staticmethod
+    def _add_stages(
+        hdh: HDH, name: str, inputs: Dict[int, int], start: int, real: str
+    ) -> Tuple[List[Hyperedge], List[NodeID]]:
+        """Add the three stages of a gate on several qubits, the first one ending at `start` + 1.
+
+        Args:
+            inputs: For each qubit, the time of its state before the gate.
+            real: Realisation of the new states and hyperedges.
+
+        Returns:
+            The hyperedges, and the state of each qubit right after the gate itself.
+        """
+        before, ready, after, onward = [
+            [hdh.node_id(f"q{q}", t) for q, t in inputs.items()] if step == 0
+            else [hdh.add_node(f"q{q}", start + step, "q", node_real=real) for q in inputs]
+            for step in range(4)
+        ]
+        edges = [
+            hdh.add_hyperedge(set(pair), "q", name=f"{name}_stage1", node_real=real)
+            for pair in zip(before, ready)
+        ]
+        edges.append(
+            hdh.add_hyperedge({*ready, *after}, "q", name=f"{name}_stage2", node_real=real)
+        )
+        edges += [
+            hdh.add_hyperedge(set(pair), "q", name=f"{name}_stage3", node_real=real)
+            for pair in zip(after, onward)
+        ]
+        return edges, after
+
     def build_hdh(self, hdh_cls=HDH) -> HDH:
         """Translate the recorded instructions into an HDH.
 
         Qubit ``i`` and bit ``j`` become wires ``"q<i>"`` and ``"c<j>"``. A
         multi-qubit gate spans three timesteps as three hyperedge layers
         (``<name>_stage1``, ``_stage2``, ``_stage3``), so a partitioner can cut
-        before, through or after it.
+        before, through or after it. If the gate depends on a bit, these are
+        marked predicted (``"p"``), and the bit is linked to the state of each
+        qubit after ``_stage2``.
 
         Args:
             hdh_cls: HDH class to instantiate, for subclasses.
@@ -194,27 +227,34 @@ class Circuit:
                 hdh.add_node(f"c{ctrl}", c_latest, "c", node_real="a")  # Classical node is actual
 
                 edges = []
-                for tq in qargs:
+                if len(qargs) > 1:
+                    inputs = {q: qubit_time[q] for q in qargs}
+                    for q, t in inputs.items():
+                        hdh.add_node(f"q{q}", t, "q", node_real="a")
+                    # The bit is only needed for the second stage.
+                    start = max(*inputs.values(), c_latest - 1)
+                    edges, after = self._add_stages(hdh, name, inputs, start, cond_flag)
+                    for q, node in zip(qargs, after):
+                        edges.append(
+                            hdh.add_hyperedge({cnode, node}, "c", name=name, node_real=cond_flag)
+                        )
+                        last_gate_input_time[q] = inputs[q]
+                        qubit_time[q] = start + 3
+                else:
+                    (tq,) = qargs
                     # gate happens at next tick after both inputs are ready
                     t_in_q = qubit_time[tq]
                     t_gate = max(t_in_q, c_latest) + 1
-                    qname = f"q{tq}"
-                    
-                    # Create input quantum node (actual state before conditional)
-                    qin = f"{qname}_t{t_in_q}"
-                    hdh.add_node(qname, t_in_q, "q", node_real="a")
-                    
-                    # Create output quantum node (potential state after conditional)
-                    qout = f"{qname}_t{t_gate}"
-                    hdh.add_node(qname, t_gate, "q", node_real=cond_flag)
 
-                    # Add quantum hyperedge for wire continuity (potential)
-                    q_edge = hdh.add_hyperedge({qin, qout}, "q", name=name, node_real=cond_flag)
-                    edges.append(q_edge)
-                    
-                    # Add classical hyperedge for conditional dependency (potential)
-                    c_edge = hdh.add_hyperedge({cnode, qout}, "c", name=name, node_real=cond_flag)
-                    edges.append(c_edge)
+                    # Input quantum node (actual state before conditional)
+                    qin = hdh.add_node(f"q{tq}", t_in_q, "q", node_real="a")
+                    # Output quantum node (potential state after conditional)
+                    qout = hdh.add_node(f"q{tq}", t_gate, "q", node_real=cond_flag)
+
+                    # Quantum hyperedge for wire continuity (potential)
+                    edges.append(hdh.add_hyperedge({qin, qout}, "q", name=name, node_real=cond_flag))
+                    # Classical hyperedge for conditional dependency (potential)
+                    edges.append(hdh.add_hyperedge({cnode, qout}, "c", name=name, node_real=cond_flag))
 
                     # advance time
                     last_gate_input_time[tq] = t_in_q
@@ -242,64 +282,17 @@ class Circuit:
             in_nodes: List[str] = []
             out_nodes: List[str] = []
 
-            intermediate_nodes: List[str] = []
-            final_nodes: List[str] = []
-            post_nodes: List[str] = []
-
-            multi_gate = (name != "measure" and len(qargs) > 1)
-            common_start = max((qubit_time.get(q, 0) for q in qargs), default=0) if multi_gate else None
-
-            for i, qubit in enumerate(qargs):
-                t_in = qubit_time[qubit]
-                qname = f"q{qubit}"
-                in_id = f"{qname}_t{t_in}"
-                hdh.add_node(qname, t_in, "q", node_real=cond_flag)
-                in_nodes.append(in_id)
-
-                # choose timeline
-                if multi_gate:
-                    t1 = common_start + 1
-                    t2 = common_start + 2
-                    t3 = common_start + 3
-                    
-                    # FIX ISSUE #37: Create intermediate nodes INSIDE loop for each qubit
-                    mid_id   = f"{qname}_t{t1}"
-                    final_id = f"{qname}_t{t2}"
-                    post_id  = f"{qname}_t{t3}"
-
-                    hdh.add_node(qname, t1, "q", node_real=cond_flag)
-                    hdh.add_node(qname, t2, "q", node_real=cond_flag)
-                    hdh.add_node(qname, t3, "q", node_real=cond_flag)
-
-                    intermediate_nodes.append(mid_id)
-                    final_nodes.append(final_id)
-                    post_nodes.append(post_id)
-                    
-                    last_gate_input_time[qubit] = t_in
-                    qubit_time[qubit] = t3
-                else:
-                    # Single-qubit gates: don't create nodes here
-                    # created by the single-qubit handler below
-                    t1 = t_in + 1
-                    t2 = t1 + 1
-                    t3 = t2 + 1
+            for qubit in qargs:
+                in_nodes.append(hdh.add_node(f"q{qubit}", qubit_time[qubit], "q", node_real=cond_flag))
 
             edges = []
             if len(qargs) > 1:
-                # Multi-qubit gate
-                # Stage 1: input → intermediate (1:1)
-                for in_node, mid_node in zip(in_nodes, intermediate_nodes):
-                    e = hdh.add_hyperedge({in_node, mid_node}, "q", name=f"{name}_stage1", node_real=cond_flag)
-                    edges.append(e)
-
-                # Stage 2: full multiqubit edge from intermediate → final
-                e2 = hdh.add_hyperedge(set(intermediate_nodes) | set(final_nodes), "q", name=f"{name}_stage2", node_real=cond_flag)
-                edges.append(e2)
-
-                # Stage 3: final → post (1:1)
-                for f_node, p_node in zip(final_nodes, post_nodes):
-                    e = hdh.add_hyperedge({f_node, p_node}, "q", name=f"{name}_stage3", node_real=cond_flag)
-                    edges.append(e)
+                inputs = {q: qubit_time[q] for q in qargs}
+                start = max(inputs.values())
+                edges, _ = self._add_stages(hdh, name, inputs, start, cond_flag)
+                for q in qargs:
+                    last_gate_input_time[q] = inputs[q]
+                    qubit_time[q] = start + 3
 
             if name == "measure":
                 for i, qubit in enumerate(qargs):

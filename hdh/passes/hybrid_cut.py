@@ -355,6 +355,12 @@ def _edge_cutting_profile(
         )
 
     # 4. Two-qubit gates (Circuit stage2 / bare gate, or MBQC 'e' CZ edge)
+    if stage == "stage2" and hdh.hyperedge_realisation.get(edge) == Realisation.PREDICTED:
+        return (
+            None,
+            f"Gate {base_name!r} depends on a measurement. Circuit cutting isn't supported for "
+            f"conditional gates on several qubits, because the cut would ignore the condition.",
+        )
     if n_wires == 2:
         if base_name in _CLIFFORD_1EBIT_2Q_GATES:
             return (

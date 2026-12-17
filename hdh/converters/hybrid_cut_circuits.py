@@ -546,12 +546,21 @@ class _HybridQiskitDistributor(_Distributor):
 
         self.at[q] = (target, new_qubit)
 
+    def _step(self, q: int, time: int) -> int:
+        """Take qubit ``q`` to its state at ``time`` and return that state's device.
+
+        If the step changes device, the qubit is teleported, or its wire is cut if the
+        hyperedge between the two states is marked as a circuit cut.
+        """
+        edge = frozenset({self.node_at[q], self.hdh.node_id(f"q{q}", time)})
+        role = None if _is_circuit_cut_edge(self.hdh, edge) else EdgeRole.TELEDATA.value
+        device = self._advance(q, time, role=role)
+        self._move_with_edge(q, device, time, edge)
+        return device
+
     def _single_qubit_gate(self, op) -> None:
         (q,), (time,) = op.qubits, op.qubit_times
-        prev_node = self.node_at[q]
-        cur_node = self.hdh.node_id(f"q{q}", time)
-        device = self._advance(q, time)
-        self._move_with_edge(q, device, time, frozenset({prev_node, cur_node}))
+        device = self._step(q, time)
         self._apply(op, _rebuild_gate(op), [self.at[q][1]], device, time)
 
     def _multi_qubit_gate(self, op) -> None:
@@ -563,10 +572,7 @@ class _HybridQiskitDistributor(_Distributor):
         gate_time = end - 1
         # Stage 1 transitions (may themselves be wire cuts!)
         for q in op.qubits:
-            prev_node = self.node_at[q]
-            mid_node = self.hdh.node_id(f"q{q}", end - 2)
-            target_dev = self._advance(q, end - 2)
-            self._move_with_edge(q, target_dev, end - 2, frozenset({prev_node, mid_node}))
+            self._step(q, end - 2)
 
         before = [self.at[q][0] for q in op.qubits]
         edge_nodes = {self.node_at[q] for q in op.qubits}
@@ -574,7 +580,9 @@ class _HybridQiskitDistributor(_Distributor):
         edge_nodes |= {self.node_at[q] for q in op.qubits}
         stage2_edge = frozenset(edge_nodes)
 
-        if not _is_circuit_cut_edge(self.hdh, stage2_edge):
+        if _is_circuit_cut_edge(self.hdh, stage2_edge):
+            self._emit_cut_gate(op, gate_time)
+        else:
             gate = _rebuild_gate(op)
             device, shared = self._plan(op, gate, before, after)
             if len({*before, *after}) > 1:
@@ -593,12 +601,15 @@ class _HybridQiskitDistributor(_Distributor):
             self._apply(op, gate, operands, device, gate_time)
             for i, copy in copies.items():
                 self._unshare(op.qubits[i], copy, device)
-            # Stage 3 transitions (if any qubit changes device right after stage2)
-            for q, post_dev in zip(op.qubits, after):
-                self._move(q, post_dev, gate_time)
-            return
 
-        # Cut 2-qubit gate! Zero Bell pairs!
+        for q, post_dev in zip(op.qubits, after):
+            self._move(q, post_dev, gate_time)
+        # Stage 3 transitions (may be wire cuts too)
+        for q in op.qubits:
+            self._step(q, end)
+
+    def _emit_cut_gate(self, op, gate_time: int) -> None:
+        """Emit a cut 2-qubit gate, with zero Bell pairs."""
         if len(op.qubits) != 2:
             raise NotImplementedError(
                 f"Hybrid circuit-cut emission only supports 2-qubit cut gates, got {op.name!r} on {len(op.qubits)} qubits."
