@@ -246,8 +246,8 @@ def to_distributed_qiskit(
     Raises:
         NotImplementedError: If the HDH isn't a circuit, or uses a gate that
             can't be rebuilt in Qiskit.
-        ValueError: If a qubit's node is in no partition, or if the allowed
-            primitives can't implement a cut.
+        ValueError: If a qubit's node is in no partition, if anything is in
+            more than one, or if the allowed primitives can't implement a cut.
 
     Examples:
         >>> from qiskit import QuantumCircuit
@@ -261,6 +261,20 @@ def to_distributed_qiskit(
     """
     allowed = {_coerce(EdgeRole, p, "communication primitive") for p in primitives}
     return _Distributor(hdh, partitions, allowed).run()
+
+
+def _device_of_each(partitions: Sequence[Set[str]]) -> Dict[str, int]:
+    """The device of each node or wire named in `partitions`."""
+    part_of: Dict[str, int] = {}
+    for device, part in enumerate(partitions):
+        for item in sorted(part):
+            if item in part_of:
+                raise ValueError(
+                    f"'{item}' is in partitions {part_of[item]} and {device}. Each node or "
+                    f"wire can only be in one."
+                )
+            part_of[item] = device
+    return part_of
 
 
 def _copyable_qubits(gate: Gate) -> Set[int]:
@@ -282,7 +296,7 @@ class _Distributor:
     def __init__(self, hdh: HDH, partitions: Sequence[Set[str]], allowed: Set[str]):
         self.hdh = hdh
         self.allowed = allowed
-        self.part_of = {item: d for d, part in enumerate(partitions) for item in part}
+        self.part_of = _device_of_each(partitions)
         self._check_is_circuit()
 
         states: Dict[int, List[NodeID]] = {}
