@@ -1,0 +1,414 @@
+"""Shared data structures, model-compatibility guards, and interchange helpers
+for comparing HDH's internal cutters against external DQC, circuit-cutting, and
+hypergraph partitioning libraries.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+import re
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+
+from hdh.hdh import HDH, NodeID
+from hdh.passes.comm_schedule import communication_metrics
+from hdh.passes.cut import (
+    _attach_classical,
+    _normalise_caps,
+    _qubit_of,
+    cost as hdh_cut_cost,
+    partition_logical_qubit_size,
+)
+
+_CIRCUIT_Q_NODE_RE = re.compile(r"^q(\d+)_t\d+$")
+_CIRCUIT_C_NODE_RE = re.compile(r"^c(\d+)_t\d+$")
+_NON_CIRCUIT_GATE_NAMES = frozenset({"n", "e", "m", "c", "k", "r", "update"})
+
+
+class CutterCategory(str, Enum):
+    """High-level classification of a cutter for fair comparison and plotting."""
+
+    HDH_NATIVE = "hdh_native"
+    DQC_ENTANGLEMENT = "dqc_entanglement"
+    CIRCUIT_CUTTING = "circuit_cutting"
+
+
+@dataclass
+class HardwareSpec:
+    """Target multi-QPU hardware specification shared across cutters."""
+
+    k: int
+    cap: Union[int, List[int]]
+    dist: Optional[List[List[float]]] = None
+    seed: int = 0
+    timeout_s: float = 120.0
+
+    def normalised_caps(self) -> List[int]:
+        """Return per-QPU integer capacities of length ``k``."""
+        return _normalise_caps(self.cap, self.k)
+
+    def is_heterogeneous(self) -> bool:
+        caps = self.normalised_caps()
+        return len(set(caps)) > 1
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "k": int(self.k),
+            "cap": self.normalised_caps(),
+            "dist": self.dist,
+            "seed": int(self.seed),
+            "timeout_s": float(self.timeout_s),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "HardwareSpec":
+        return cls(
+            k=int(data["k"]),
+            cap=data["cap"],
+            dist=data.get("dist"),
+            seed=int(data.get("seed", 0)),
+            timeout_s=float(data.get("timeout_s", 120.0)),
+        )
+
+
+@dataclass
+class ComparisonResult:
+    """Normalized output returned by every internal and external cutter."""
+
+    backend: str
+    display_name: str
+    version: str
+    category: str
+    ran_on_hdh: bool
+    isolated_env: bool
+    feasible: bool
+    ebits: Optional[float] = None
+    primitive_breakdown: Dict[str, float] = field(default_factory=dict)
+    n_wire_cuts: Optional[int] = None
+    n_gate_cuts: Optional[int] = None
+    gamma_sq: Optional[float] = None
+    n_subcircuits: Optional[int] = None
+    capacities_enforced: bool = True
+    max_qpu_qubits_used: List[int] = field(default_factory=list)
+    capacity_overflow: int = 0
+    heterogeneous_caps_supported: bool = False
+    topology_aware: bool = False
+    matching_rounds: Optional[int] = None
+    hdh_projected_quantum_cost: Optional[float] = None
+    hdh_projected_classical_cost: Optional[float] = None
+    runtime_s: float = 0.0
+    caveats: List[str] = field(default_factory=list)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ComparisonResult":
+        return cls(**data)
+
+
+def is_circuit_hdh(hdh: HDH) -> Tuple[bool, str]:
+    """Check whether ``hdh`` represents a quantum circuit convertible to SDKs.
+
+    External DQC and circuit-cutting libraries operate strictly on quantum
+    circuits rather than HDH's general directed hypergraph IR. This guard
+    rejects MBQC, QW, QCA, Hamilton, and arbitrary non-circuit HDHs cleanly.
+    """
+    if not isinstance(hdh, HDH):
+        return False, f"Expected an HDH instance, got {type(hdh).__name__}."
+    if not hdh.nodes:
+        return False, "HDH contains no nodes."
+
+    # Check for non-circuit node naming (e.g., MBQC arbitrary labels, QCA cell labels, QW m0_t3).
+    for nid in hdh.nodes:
+        ntype = hdh.node_types.get(nid)
+        if ntype == "q":
+            if not _CIRCUIT_Q_NODE_RE.match(nid):
+                return (
+                    False,
+                    f"Quantum node '{nid}' does not follow circuit wire naming 'q<idx>_t<t>' "
+                    "(non-circuit model such as MBQC, QCA, or custom HDH).",
+                )
+        elif ntype == "c":
+            if not _CIRCUIT_C_NODE_RE.match(nid):
+                return (
+                    False,
+                    f"Classical node '{nid}' does not follow circuit wire naming 'c<idx>_t<t>' "
+                    "(non-circuit model such as MBQC, QW, or QCA).",
+                )
+
+    # Check for non-circuit operation labels (QW uses k/r/m with q0..qN nodes!).
+    for edge, gname in hdh.gate_name.items():
+        if gname is None:
+            continue
+        base_name = str(gname).lower().split("_stage")[0]
+        if base_name in _NON_CIRCUIT_GATE_NAMES:
+            return (
+                False,
+                f"Hyperedge gate name '{gname}' belongs to a non-circuit model "
+                "(MBQC, QW, or QCA) rather than a quantum circuit.",
+            )
+
+    # Circuit.build_hdh() populates edge_args for all circuit operations.
+    if hdh.hyperedges and not hdh.edge_args:
+        return (
+            False,
+            "HDH has hyperedges without circuit `edge_args` metadata; "
+            "it cannot be losslessly translated to a circuit SDK.",
+        )
+
+    return True, "ok"
+
+
+def ensure_circuit_hdh(hdh: HDH, backend_name: str) -> None:
+    """Raise ``ValueError`` if ``hdh`` is not compatible with circuit-only cutters."""
+    ok, reason = is_circuit_hdh(hdh)
+    if not ok:
+        raise ValueError(
+            f"Backend '{backend_name}' operates on quantum circuits only and cannot "
+            f"run on this HDH: {reason}"
+        )
+
+
+def audit_partition_capacity(
+    hdh: HDH,
+    partitions: Sequence[Set[NodeID]],
+    caps: Sequence[int],
+) -> Tuple[List[int], int, bool]:
+    """Audit actual unique logical qubits per QPU against ``caps``.
+
+    Returns ``(used_per_qpu, total_overflow, all_within_cap)``.
+    """
+    used = partition_logical_qubit_size(hdh, list(partitions))
+    if len(used) < len(caps):
+        used = list(used) + [0] * (len(caps) - len(used))
+    overflow = sum(max(0, u - int(c)) for u, c in zip(used, caps))
+    return [int(u) for u in used], int(overflow), overflow == 0
+
+
+def audit_wire_bins_capacity(
+    wire_bins: Sequence[Iterable[str]],
+    caps: Sequence[int],
+) -> Tuple[List[int], int, bool]:
+    """Audit unique quantum wires per QPU bin against ``caps``."""
+    used = [len(set(b)) for b in wire_bins]
+    if len(used) < len(caps):
+        used = used + [0] * (len(caps) - len(used))
+    overflow = sum(max(0, u - int(c)) for u, c in zip(used, caps))
+    return used, int(overflow), overflow == 0
+
+
+def qubit_assignment_to_hdh_partitions(
+    hdh: HDH,
+    qubit_to_qpu: Dict[Union[int, str], int],
+    k: int,
+) -> List[Set[NodeID]]:
+    """Project a static qubit-to-QPU map onto HDH node-level partitions.
+
+    Keys in ``qubit_to_qpu`` may be integer qubit indices (``0, 1, ...``) or
+    wire strings (``"q0", "q1", ...``). Classical nodes are co-located via
+    HDH's ``_attach_classical`` helper.
+    """
+    wire_to_block: Dict[str, int] = {}
+    for key, block in qubit_to_qpu.items():
+        if isinstance(key, int):
+            wire_to_block[f"q{key}"] = int(block)
+        else:
+            wire_to_block[str(key)] = int(block)
+
+    partitions: List[Set[NodeID]] = [set() for _ in range(k)]
+    classical_nodes: List[NodeID] = []
+
+    for nid in hdh.nodes:
+        w = _qubit_of(hdh, nid)
+        if w is None:
+            classical_nodes.append(nid)
+            continue
+        if w not in wire_to_block:
+            raise ValueError(f"Qubit wire '{w}' missing from qubit_to_qpu mapping.")
+        blk = wire_to_block[w]
+        if not (0 <= blk < k):
+            raise ValueError(f"Assigned partition {blk} for wire '{w}' out of range [0, {k}).")
+        partitions[blk].add(nid)
+
+    classical_blocks = _attach_classical(hdh, classical_nodes, wire_to_block)
+    for nid, blk in classical_blocks.items():
+        partitions[blk].add(nid)
+
+    return partitions
+
+
+def score_hdh_partitions(
+    hdh: HDH,
+    partitions: List[Set[NodeID]],
+) -> Tuple[float, float, int]:
+    """Return ``(quantum_cut_cost, classical_cut_cost, matching_rounds)`` on ``hdh``."""
+    q_cost, c_cost = hdh_cut_cost(hdh, partitions)
+    comm = communication_metrics(hdh, partitions, quantum_only=True)
+    return float(q_cost), float(c_cost), int(comm["matching_rounds"])
+
+
+def extract_qubit_hypergraph(
+    hdh: HDH,
+    *,
+    quantum_only: bool = True,
+) -> Tuple[List[str], List[List[int]], List[int]]:
+    """Extract a deterministic qubit-level hypergraph from any HDH.
+
+    Works across all HDH models (Circuit, MBQC, QW, QCA, Hamilton) by reading
+    ``hdh.wire_of`` rather than parsing node names.
+
+    Returns:
+        ``(wires, hyperedges_as_vertex_indices, hyperedge_weights)`` where
+        duplicate multi-wire hyperedges are aggregated into integer weights.
+    """
+    wire_set: Set[str] = set()
+    for nid in hdh.nodes:
+        w = _qubit_of(hdh, nid)
+        if w is not None:
+            wire_set.add(w)
+    wires = sorted(wire_set)
+    wire_idx = {w: i for i, w in enumerate(wires)}
+
+    edge_weights: Dict[Tuple[int, ...], int] = defaultdict(int)
+    for edge in hdh.hyperedges:
+        if quantum_only and hdh.hyperedge_types.get(edge) != "q":
+            continue
+        touched = sorted({wire_idx[w] for nid in edge if (w := _qubit_of(hdh, nid)) is not None})
+        if len(touched) >= 2:
+            edge_weights[tuple(touched)] += 1
+
+    edges: List[List[int]] = []
+    weights: List[int] = []
+    for verts in sorted(edge_weights.keys()):
+        edges.append(list(verts))
+        weights.append(int(edge_weights[verts]))
+
+    return wires, edges, weights
+
+
+def extract_qubit_interaction_graph(
+    hdh: HDH,
+    *,
+    quantum_only: bool = True,
+) -> Tuple[List[str], List[Tuple[int, int, int]]]:
+    """Extract a weighted undirected qubit interaction graph via clique expansion.
+
+    Returns ``(wires, weighted_edges)`` where each tuple is ``(u, v, weight)``.
+    """
+    wires, hyperedges, hweights = extract_qubit_hypergraph(hdh, quantum_only=quantum_only)
+    pair_weights: Dict[Tuple[int, int], int] = defaultdict(int)
+    for verts, w in zip(hyperedges, hweights):
+        for i in range(len(verts)):
+            for j in range(i + 1, len(verts)):
+                u, v = verts[i], verts[j]
+                pair_weights[(u, v)] += w
+    weighted_edges = [(u, v, w) for (u, v), w in sorted(pair_weights.items())]
+    return wires, weighted_edges
+
+
+def export_hgr(
+    hdh: HDH,
+    *,
+    quantum_only: bool = True,
+) -> Tuple[str, List[str]]:
+    """Export the qubit-level hypergraph of ``hdh`` in standard hMETIS ``.hgr`` format.
+
+    Uses weighted hyperedges (fmt=1) with 1-indexed vertices, compatible with
+    hMETIS, PaToH, Mt-KaHyPar CLI, FREIGHT, HeiCut, and Zoltan converters.
+    """
+    wires, edges, weights = extract_qubit_hypergraph(hdh, quantum_only=quantum_only)
+    lines = [f"{len(edges)} {len(wires)} 1"]
+    for verts, w in zip(edges, weights):
+        pins = " ".join(str(v + 1) for v in verts)
+        lines.append(f"{w} {pins}")
+    return "\n".join(lines) + "\n", wires
+
+
+def hdh_to_qiskit_circuit(
+    hdh: HDH,
+    *,
+    basis_gates: Optional[Sequence[str]] = None,
+    strip_measurements: bool = False,
+) -> Tuple[Any, List[str]]:
+    """Convert a circuit HDH to a Qiskit ``QuantumCircuit`` with explicit caveats."""
+    from qiskit import transpile
+    from hdh.converters.qiskit_converter import to_qiskit
+
+    qc = to_qiskit(hdh)
+    caveats: List[str] = []
+
+    if strip_measurements and any(inst.operation.name == "measure" for inst in qc.data):
+        qc = qc.remove_final_measurements(inplace=False)
+        # Drop any mid-circuit measurements if still present for unitary-only tools.
+        if any(inst.operation.name == "measure" for inst in qc.data):
+            from qiskit import QuantumCircuit
+
+            clean = QuantumCircuit(qc.num_qubits)
+            for inst in qc.data:
+                if inst.operation.name in {"measure", "barrier", "reset"}:
+                    continue
+                q_idx = [qc.qubits.index(q) for q in inst.qubits]
+                clean.append(inst.operation, q_idx)
+            qc = clean
+        caveats.append("Stripped measurement/reset instructions for unitary-only backend.")
+
+    if basis_gates is not None:
+        qc = transpile(qc, basis_gates=list(basis_gates), optimization_level=0)
+        caveats.append(f"Transpiled circuit to basis_gates={list(basis_gates)} (opt_level=0).")
+
+    return qc, caveats
+
+
+_STANDARD_QASM2_BASIS = (
+    "u3",
+    "u2",
+    "u1",
+    "rx",
+    "ry",
+    "rz",
+    "h",
+    "x",
+    "y",
+    "z",
+    "s",
+    "sdg",
+    "t",
+    "tdg",
+    "cx",
+    "cz",
+    "swap",
+    "ccx",
+)
+
+
+def hdh_to_qasm2(
+    hdh: HDH,
+    *,
+    basis_gates: Optional[Sequence[str]] = None,
+    strip_measurements: bool = False,
+) -> Tuple[str, List[str]]:
+    """Convert a circuit HDH to portable OpenQASM 2.0 text compatible with Qiskit 1.x/2.x and pytket."""
+    from qiskit import transpile
+    from qiskit.qasm2 import dumps
+
+    qc, caveats = hdh_to_qiskit_circuit(
+        hdh,
+        basis_gates=basis_gates,
+        strip_measurements=strip_measurements,
+    )
+    if basis_gates is None:
+        non_std = {
+            inst.operation.name
+            for inst in qc.data
+            if inst.operation.name not in _STANDARD_QASM2_BASIS
+            and inst.operation.name not in {"measure", "barrier", "reset", "id"}
+        }
+        if non_std:
+            qc = transpile(qc, basis_gates=["u3", "cx"], optimization_level=0)
+            caveats.append(
+                f"Decomposed non-qelib1 gates {sorted(non_std)} to ['u3', 'cx'] for portable OpenQASM 2.0."
+            )
+    return dumps(qc), caveats

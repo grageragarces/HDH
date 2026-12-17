@@ -1,0 +1,434 @@
+"""Tier 2 isolated-environment adapters for external SOTA DQC compilers and
+user-supplied classical hypergraph binaries.
+
+Each adapter invokes an isolated Python environment under
+``benchmarks/external/<tool>/.venv`` (or ``HDH_EXT_ENV_<TOOL>``) across a
+clean JSON/OpenQASM subprocess boundary so conflicting Python/Qiskit pins
+never touch HDH's core dependency tree.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from typing import Dict, List, Optional, Tuple
+
+from hdh.hdh import HDH
+from .runner import (
+    CutterSpec,
+    build_circuit_worker_payload,
+    register_cutter,
+    resolve_isolated_env_python,
+    resolve_worker_script,
+    run_isolated_worker,
+)
+from .schema import (
+    ComparisonResult,
+    CutterCategory,
+    HardwareSpec,
+    audit_partition_capacity,
+    ensure_circuit_hdh,
+    export_hgr,
+    extract_qubit_interaction_graph,
+    qubit_assignment_to_hdh_partitions,
+    score_hdh_partitions,
+)
+
+
+def _check_isolated_env(env_name: str, extra_path: Optional[str] = None) -> Tuple[bool, str]:
+    py = resolve_isolated_env_python(env_name)
+    if py is None:
+        return (
+            False,
+            f"Isolated env '{env_name}' not provisioned. "
+            f"Run `bash benchmarks/external/{env_name}/setup.sh`.",
+        )
+    worker = resolve_worker_script(env_name)
+    if not worker.is_file():
+        return False, f"Worker script missing: {worker}"
+    if extra_path is not None:
+        p = worker.parent / extra_path
+        if not p.exists():
+            return (
+                False,
+                f"Upstream source missing at {p}. "
+                f"Run `bash benchmarks/external/{env_name}/setup.sh`.",
+            )
+    return True, f"isolated env ready ({py})"
+
+
+# ---------------------------------------------------------------------------
+# 1 & 2. DISQCO (MLFM & FGP-rOEE) — Isolated env (qiskit==1.2.4)
+# ---------------------------------------------------------------------------
+
+def _run_disqco(hdh: HDH, spec: HardwareSpec, *, variant: str, backend_name: str) -> ComparisonResult:
+    ensure_circuit_hdh(hdh, backend_name)
+    py = resolve_isolated_env_python("disqco")
+    if py is None:
+        raise RuntimeError(
+            "DISQCO isolated environment not found. Run `bash benchmarks/external/disqco/setup.sh`."
+        )
+    worker = resolve_worker_script("disqco")
+    payload, _ = build_circuit_worker_payload(
+        hdh,
+        spec,
+        variant=variant,
+        strip_measurements=True,
+    )
+    return run_isolated_worker(
+        python_exe=py,
+        worker_script=worker,
+        payload=payload,
+        timeout_s=spec.timeout_s,
+    )
+
+
+def run_disqco_mlfm(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    return _run_disqco(hdh, spec, variant="mlfm", backend_name="disqco_mlfm")
+
+
+def run_disqco_fgp_roee(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    return _run_disqco(hdh, spec, variant="fgp_roee", backend_name="disqco_fgp_roee")
+
+
+# ---------------------------------------------------------------------------
+# 3 & 4. AutoComm (MICRO 2022) — Burst-comm aggregation with documented initial placer
+# ---------------------------------------------------------------------------
+
+def _initial_qubit_mapping(hdh: HDH, spec: HardwareSpec, placer: str) -> Tuple[List[int], str]:
+    """Compute a static ``qubit_idx -> qpu_id`` list for AutoComm."""
+    caps = spec.normalised_caps()
+    wires, weighted_edges = extract_qubit_interaction_graph(hdh, quantum_only=True)
+    # Sort numerically by circuit qubit index (q0, q1, ...).
+    ordered_wires = sorted(wires, key=lambda w: int(w[1:]))
+    n = len(ordered_wires)
+    if sum(caps) < n:
+        raise RuntimeError(f"Total capacity {sum(caps)} < number of qubits {n}.")
+
+    if placer == "sequential":
+        mapping: List[int] = []
+        for qpu_id, c in enumerate(caps):
+            mapping.extend([qpu_id] * c)
+        return mapping[:n], "sequential"
+
+    if placer == "pymetis":
+        try:
+            import pymetis
+
+            idx_of = {w: i for i, w in enumerate(ordered_wires)}
+            orig_wire_of = {i: w for i, w in enumerate(wires)}
+            adj_lists: List[List[Tuple[int, int]]] = [[] for _ in range(n)]
+            for u, v, w_val in weighted_edges:
+                iu = idx_of[orig_wire_of[u]]
+                iv = idx_of[orig_wire_of[v]]
+                adj_lists[iu].append((iv, w_val))
+                adj_lists[iv].append((iu, w_val))
+            xadj = [0]
+            adjncy: List[int] = []
+            eweights: List[int] = []
+            for nbrs in adj_lists:
+                for v_i, w_val in nbrs:
+                    adjncy.append(v_i)
+                    eweights.append(w_val)
+                xadj.append(len(adjncy))
+            total_cap = float(sum(caps))
+            tpwgts = [float(c) / total_cap for c in caps] if spec.is_heterogeneous() else None
+            csr = pymetis.CSRAdjacency(adj_starts=xadj, adjacent=adjncy)
+            _cut, membership = pymetis.part_graph(
+                spec.k,
+                adjacency=csr,
+                eweights=eweights,
+                tpwgts=tpwgts,
+                options=pymetis.Options(seed=spec.seed),
+            )
+            return [int(m) for m in membership], "pymetis"
+        except Exception:
+            # Fall back to HDH's built-in metis_telegate if pymetis isn't installed.
+            from hdh.passes.cut import metis_telegate
+
+            bins, _, _, _ = metis_telegate(hdh, spec.k, max(caps))
+            wire_to_b = {w: idx for idx, b in enumerate(bins) for w in b}
+            return [int(wire_to_b[w]) for w in ordered_wires], "hdh_metis_telegate"
+
+    raise ValueError(f"Unknown AutoComm initial placer: {placer}")
+
+
+def _run_autocomm(hdh: HDH, spec: HardwareSpec, *, placer: str, backend_name: str) -> ComparisonResult:
+    ensure_circuit_hdh(hdh, backend_name)
+    py = resolve_isolated_env_python("autocomm")
+    if py is None:
+        raise RuntimeError(
+            "AutoComm isolated environment not found. Run `bash benchmarks/external/autocomm/setup.sh`."
+        )
+    worker = resolve_worker_script("autocomm")
+    payload, _ = build_circuit_worker_payload(
+        hdh,
+        spec,
+        variant=placer,
+        strip_measurements=True,
+    )
+    mapping, used_placer = _initial_qubit_mapping(hdh, spec, placer)
+    payload["qubit_node_mapping"] = mapping
+    payload["initial_placer"] = used_placer
+    return run_isolated_worker(
+        python_exe=py,
+        worker_script=worker,
+        payload=payload,
+        timeout_s=spec.timeout_s,
+    )
+
+
+def run_autocomm_pymetis(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    return _run_autocomm(hdh, spec, placer="pymetis", backend_name="autocomm_pymetis")
+
+
+def run_autocomm_sequential(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    return _run_autocomm(hdh, spec, placer="sequential", backend_name="autocomm_sequential")
+
+
+# ---------------------------------------------------------------------------
+# 5, 6, 7. memQ DQC — Isolated env (qiskit>=2.3.0)
+# ---------------------------------------------------------------------------
+
+def _run_memq_dqc(hdh: HDH, spec: HardwareSpec, *, variant: str, backend_name: str) -> ComparisonResult:
+    ensure_circuit_hdh(hdh, backend_name)
+    py = resolve_isolated_env_python("memq_dqc")
+    if py is None:
+        raise RuntimeError(
+            "memQ DQC isolated environment not found. Run `bash benchmarks/external/memq_dqc/setup.sh`."
+        )
+    worker = resolve_worker_script("memq_dqc")
+    payload, _ = build_circuit_worker_payload(
+        hdh,
+        spec,
+        variant=variant,
+        strip_measurements=True,
+    )
+    return run_isolated_worker(
+        python_exe=py,
+        worker_script=worker,
+        payload=payload,
+        timeout_s=spec.timeout_s,
+    )
+
+
+def run_memq_dqc_hypergraph(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    return _run_memq_dqc(hdh, spec, variant="hypergraph", backend_name="memq_dqc_hypergraph")
+
+
+def run_memq_dqc_interaction(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    return _run_memq_dqc(hdh, spec, variant="interaction", backend_name="memq_dqc_interaction")
+
+
+def run_memq_dqc_interaction_static(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    return _run_memq_dqc(
+        hdh,
+        spec,
+        variant="interaction_static",
+        backend_name="memq_dqc_interaction_static",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 8. Quantinuum pytket-dqc — Isolated env (pytket + pygraphviz + kahypar)
+# ---------------------------------------------------------------------------
+
+def run_pytket_dqc_annealing(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    ensure_circuit_hdh(hdh, "pytket_dqc_annealing")
+    py = resolve_isolated_env_python("pytket_dqc")
+    if py is None:
+        raise RuntimeError(
+            "pytket-dqc isolated environment not found. Run `bash benchmarks/external/pytket_dqc/setup.sh`."
+        )
+    worker = resolve_worker_script("pytket_dqc")
+    payload, _ = build_circuit_worker_payload(
+        hdh,
+        spec,
+        variant="annealing",
+        strip_measurements=True,
+    )
+    return run_isolated_worker(
+        python_exe=py,
+        worker_script=worker,
+        payload=payload,
+        timeout_s=spec.timeout_s,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 8. User-Supplied hMETIS Binary Adapter (non-commercial binary, never bundled)
+# ---------------------------------------------------------------------------
+
+def _check_hmetis_bin() -> Tuple[bool, str]:
+    bin_path = os.environ.get("HDH_HMETIS_BIN")
+    if bin_path and Path(bin_path).is_file():
+        return True, f"user binary at {bin_path}"
+    return False, "Set HDH_HMETIS_BIN=/path/to/shmetis (non-commercial external binary, not bundled)."
+
+
+def run_hmetis_cli(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    bin_path = os.environ.get("HDH_HMETIS_BIN")
+    if not bin_path or not Path(bin_path).is_file():
+        raise RuntimeError(
+            "HDH_HMETIS_BIN is not set or does not point to an executable shmetis/hmetis binary."
+        )
+    caps = spec.normalised_caps()
+    hgr_text, wires = export_hgr(hdh, quantum_only=True)
+    with tempfile.TemporaryDirectory(prefix="hdh_hmetis_") as td:
+        hgr_path = Path(td) / "workload.hgr"
+        hgr_path.write_text(hgr_text, encoding="utf-8")
+        ubfactor = 5
+        t0 = time.perf_counter()
+        proc = subprocess.run(
+            [bin_path, str(hgr_path), str(spec.k), str(ubfactor)],
+            capture_output=True,
+            text=True,
+            timeout=spec.timeout_s,
+            check=False,
+        )
+        elapsed = time.perf_counter() - t0
+        part_file = Path(f"{hgr_path}.part.{spec.k}")
+        if proc.returncode != 0 or not part_file.is_file():
+            raise RuntimeError(f"hMETIS failed (rc={proc.returncode}): {proc.stderr[-500:]}")
+        membership = [int(line.strip()) for line in part_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    wire_to_block = {wires[i]: membership[i] for i in range(len(wires))}
+    partitions = qubit_assignment_to_hdh_partitions(hdh, wire_to_block, spec.k)
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+
+    return ComparisonResult(
+        backend="hmetis_cli",
+        display_name="hMETIS (external binary)",
+        version="user-binary",
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=True,
+        feasible=ok,
+        ebits=q_cost,
+        primitive_breakdown={"telegate": q_cost, "hdh_classical_cut": c_cost},
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=False,
+        topology_aware=False,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=["Invoked user-supplied non-commercial hMETIS binary via .hgr file interchange."],
+    )
+
+
+def register_isolated_adapters() -> None:
+    register_cutter(
+        CutterSpec(
+            name="disqco_mlfm",
+            display_name="DISQCO MLFM (hypergraph)",
+            category=CutterCategory.DQC_ENTANGLEMENT.value,
+            ran_on_hdh=False,
+            isolated_env=True,
+            description="DISQCO multilevel Fiduccia-Mattheyses temporal hypergraph partitioner (isolated qiskit==1.2.4 env).",
+            runner=run_disqco_mlfm,
+            availability=lambda: _check_isolated_env("disqco"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="disqco_fgp_roee",
+            display_name="DISQCO FGP-rOEE",
+            category=CutterCategory.DQC_ENTANGLEMENT.value,
+            ran_on_hdh=False,
+            isolated_env=True,
+            description="DISQCO FGP-rOEE temporal circuit partitioner (isolated qiskit==1.2.4 env).",
+            runner=run_disqco_fgp_roee,
+            availability=lambda: _check_isolated_env("disqco"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="autocomm_pymetis",
+            display_name="AutoComm (PyMetis init)",
+            category=CutterCategory.DQC_ENTANGLEMENT.value,
+            ran_on_hdh=False,
+            isolated_env=True,
+            description="AutoComm (MICRO 2022) Cat-comm/TP-comm burst aggregation paired with PyMetis initial qubit mapping.",
+            runner=run_autocomm_pymetis,
+            availability=lambda: _check_isolated_env("autocomm", "src_upstream/autocomm.py"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="autocomm_sequential",
+            display_name="AutoComm (sequential init)",
+            category=CutterCategory.DQC_ENTANGLEMENT.value,
+            ran_on_hdh=False,
+            isolated_env=True,
+            description="AutoComm (MICRO 2022) Cat-comm/TP-comm burst aggregation paired with sequential block qubit mapping.",
+            runner=run_autocomm_sequential,
+            availability=lambda: _check_isolated_env("autocomm", "src_upstream/autocomm.py"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="memq_dqc_hypergraph",
+            display_name="memQ DQC (hypergraph)",
+            category=CutterCategory.DQC_ENTANGLEMENT.value,
+            ran_on_hdh=False,
+            isolated_env=True,
+            description="memQ DQC hypergraph partitioner + router (isolated qiskit>=2.3 env).",
+            runner=run_memq_dqc_hypergraph,
+            availability=lambda: _check_isolated_env("memq_dqc"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="memq_dqc_interaction",
+            display_name="memQ DQC (interaction)",
+            category=CutterCategory.DQC_ENTANGLEMENT.value,
+            ran_on_hdh=False,
+            isolated_env=True,
+            description="memQ DQC windowed interaction partitioner + router (isolated qiskit>=2.3 env).",
+            runner=run_memq_dqc_interaction,
+            availability=lambda: _check_isolated_env("memq_dqc"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="memq_dqc_interaction_static",
+            display_name="memQ DQC (interaction static)",
+            category=CutterCategory.DQC_ENTANGLEMENT.value,
+            ran_on_hdh=False,
+            isolated_env=True,
+            description="memQ DQC static interaction partitioner + router (isolated qiskit>=2.3 env).",
+            runner=run_memq_dqc_interaction_static,
+            availability=lambda: _check_isolated_env("memq_dqc"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="pytket_dqc_annealing",
+            display_name="pytket-dqc (Annealing)",
+            category=CutterCategory.DQC_ENTANGLEMENT.value,
+            ran_on_hdh=False,
+            isolated_env=True,
+            description="Quantinuum pytket-dqc PartitioningAnnealing distributor (isolated pytket/Graphviz env).",
+            runner=run_pytket_dqc_annealing,
+            availability=lambda: _check_isolated_env("pytket_dqc"),
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="hmetis_cli",
+            display_name="hMETIS (external binary)",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=True,
+            description="User-supplied non-commercial hMETIS binary via HDH .hgr export (set HDH_HMETIS_BIN).",
+            runner=run_hmetis_cli,
+            availability=_check_hmetis_bin,
+        )
+    )

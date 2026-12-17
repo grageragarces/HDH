@@ -43,3 +43,7 @@ todo.synctex.gz
 issues_to_open.md
 todo.fdb_latexmk
 todo.fls
+
+# Provisioned Tier 2 isolated external-cutter environments and upstream clones
+benchmarks/external/*/.venv/
+benchmarks/external/*/src_upstream/
