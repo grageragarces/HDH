@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from hdh.passes.cut import cost as hdh_cut_cost
 from hdh.hamilton import (
@@ -91,6 +92,32 @@ def test_uccsd_pool_and_cut_aware_adapt_vqe():
     g, psets = r_cut["final_ansatz"].to_hdh_graph(r_cut["final_snapshot"])
     qc, _ = hdh_cut_cost(g, psets)
     assert int(round(qc)) == r_cut["final_hybrid_joint_locc_ebits"]
+
+
+def test_qaoa_repeated_edges_add_up():
+    part = Partition((0, 0, 0, 0, 1, 1, 1, 1))
+    once = [(u, v, 1.0) for u in range(4) for v in range(4, 8)]
+
+    def bell_pairs(edges):
+        qaoa = build_qaoa_parametric_ansatz(8, edges, 1, (4, 4), partition=part)
+        return [qaoa.total_pure_cat_ebits] + [
+            qaoa.reallocate_for_parameters([g, 0.4], max_gamma_sq=10).remaining_cat_ebits
+            for g in (0.01, 0.03, 0.06)
+        ]
+
+    doubled = [(u, v, 2.0) for u, v, _ in once]
+    assert bell_pairs(once + [(v, u, w) for u, v, w in once]) == bell_pairs(doubled)
+    assert bell_pairs(doubled) != bell_pairs(once)
+    # One repeated edge makes the weights unequal, which rules out the 3-pair shortcut.
+    assert bell_pairs(once)[0] == 3
+    assert bell_pairs(once + [(0, 4, 1.0)])[0] == 4
+
+
+@pytest.mark.parametrize("capacities", [(2, 2), (3,)])
+def test_qaoa_graph_must_fit_on_the_qpus(capacities):
+    edges = [(u, v, 1.0) for u in range(5) for v in range(u + 1, 5)]
+    with pytest.raises(ValueError, match="Total capacity"):
+        build_qaoa_parametric_ansatz(5, edges, 1, capacities)
 
 
 def test_qaoa_koenig_mvc_and_dense_hamming_compression():
