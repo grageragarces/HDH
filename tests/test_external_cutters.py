@@ -378,3 +378,173 @@ def test_hdh_burst_comm_aggregation_soundness_and_models():
     mbqc_agg = aggregate_comm_bursts(mbqc_hdh, mbqc_parts, comm_qubits_per_qpu=2)
     assert mbqc_agg["aggregated_ebits"] <= mbqc_agg["raw_ebits"]
     assert all(p <= 2 for p in mbqc_agg["peak_comm_qubits_per_qpu"])
+
+
+def test_hdh_burst_comm_full_mqtbench_statevector_verification():
+    """Compile real MQT Bench circuits with aggregate_comm_bursts into explicit physical
+    distributed Qiskit circuits (local 2Q gates + coherent Cat-comm/TP-comm/telegate)
+    and assert exact e-bit counts and exact Statevector fidelity == 1.0."""
+    pytest.importorskip("mqt.bench")
+    import itertools
+    import numpy as np
+    from qiskit import QuantumCircuit
+    from qiskit.quantum_info import Statevector
+    from benchmarks.external_vs_internal_comparison import load_mqtbench_circuit
+    from hdh.converters.qiskit_converter import from_qiskit
+    from hdh.passes.comm_schedule import aggregate_comm_bursts
+    from hdh.passes.cut import compute_cut, kahypar_cutter
+
+    cases = [
+        ("cdkm_ripple_carry_adder", 8, [3, 2, 2, 1]),
+        ("vbe_ripple_carry_adder", 7, [2, 2, 2, 1]),
+        ("qft", 8, [3, 2, 2, 1]),
+        ("qaoa", 8, [3, 2, 2, 1]),
+    ]
+
+    for cname, n, caps in cases:
+        qc = load_mqtbench_circuit(cname, n)
+        hdh = from_qiskit(qc)
+        k = len(caps)
+        parts, _ = kahypar_cutter(hdh, k, caps, seed=0) if cutter_status()["hdh_kahypar"]["available"] else compute_cut(hdh, k, caps)
+        agg = aggregate_comm_bursts(hdh, parts, comm_qubits_per_qpu=2)
+
+        node_to_p = {nd: i for i, p in enumerate(parts) for nd in p}
+        wire_home = {hdh.wire_of[nd]: node_to_p[nd] for nd in hdh.nodes if hdh.node_types.get(nd) == "q"}
+
+        n_tot = n + 2 * k
+        dqc = QuantumCircuit(n_tot)
+        phys_qpu = [wire_home[f"q{i}"] for i in range(n)] + [p for p in range(k) for _ in range(2)]
+        comm_free = {p: [n + 2 * p, n + 2 * p + 1] for p in range(k)}
+        bursts = agg["bursts"]
+
+        time_map = hdh.time_map
+        sorted_edges = sorted(
+            hdh.hyperedges,
+            key=lambda e: (
+                max((time_map.get(nd, 0) for nd in e), default=0),
+                min((time_map.get(nd, 0) for nd in e), default=0),
+                tuple(sorted(e)),
+            ),
+        )
+        wire_occ = {f"q{i}": [] for i in range(n)}
+        for e in sorted_edges:
+            if hdh.hyperedge_types.get(e, "q") != "q":
+                continue
+            g = (hdh.gate_name.get(e) or "").lower()
+            if g.endswith("_stage1") or g.endswith("_stage3"):
+                continue
+            t = max((time_map.get(nd, 0) for nd in e), default=0)
+            for w in sorted({hdh.wire_of[nd] for nd in e if nd in hdh.wire_of}):
+                wire_occ[w].append(t)
+
+        ptr = {f"q{i}": 0 for i in range(n)}
+        timed_gates = []
+        for idx, inst in enumerate(qc.data):
+            op = inst.operation
+            if op.name in {"barrier", "measure", "reset", "id"}:
+                continue
+            qidxs = [qc.qubits.index(q) for q in inst.qubits]
+            ts = []
+            for q in qidxs:
+                w = f"q{q}"
+                ts.append(wire_occ[w][ptr[w]])
+                ptr[w] += 1
+            assert len(set(ts)) == 1
+            timed_gates.append((ts[0], idx, op, qidxs))
+        timed_gates.sort(key=lambda x: (x[0], x[1]))
+
+        active_tp = {}
+        active_cat = {}
+        burst_cq = {}
+        opened = set()
+        closed = set()
+        ebits_spent = 0
+
+        for t, grp in itertools.groupby(timed_gates, key=lambda x: x[0]):
+            for b_idx, b in enumerate(bursts):
+                if b_idx not in opened and b["t_start"] <= t <= b["t_end"]:
+                    w_idx = int(b["source_wire"][1:])
+                    pt = b["target_qpu"]
+                    assert comm_free[pt], f"Comm-qubit overflow on QPU {pt} for {cname}"
+                    cq = comm_free[pt].pop(0)
+                    burst_cq[b_idx] = cq
+                    opened.add(b_idx)
+                    if b["protocol"] == "tp_comm":
+                        dqc.swap(w_idx, cq)
+                        ebits_spent += 1
+                        active_tp[w_idx] = (cq, pt)
+                    else:
+                        axis = None
+                        for tg_t, _, tg_op, tg_qs in timed_gates:
+                            if b["t_start"] <= tg_t <= b["t_end"] and len(tg_qs) == 2 and w_idx in tg_qs:
+                                other = tg_qs[1] if tg_qs[0] == w_idx else tg_qs[0]
+                                if wire_home[f"q{other}"] == pt:
+                                    axis = ("Z" if tg_qs[0] == w_idx else "X") if tg_op.name == "cx" else "Z"
+                                    break
+                        if axis == "Z":
+                            dqc.cx(w_idx, cq)
+                        else:
+                            dqc.h(cq)
+                            dqc.cx(cq, w_idx)
+                            dqc.h(cq)
+                        ebits_spent += 1
+                        active_cat[(w_idx, pt)] = (cq, axis)
+
+            for _, _, op, qidxs in grp:
+                if len(qidxs) == 1:
+                    q0 = qidxs[0]
+                    dqc.append(op, [active_tp[q0][0] if q0 in active_tp else q0])
+                elif len(qidxs) == 2:
+                    q0, q1 = qidxs
+                    c0 = [(active_tp[q0][0], active_tp[q0][1], "tp")] if q0 in active_tp else [(q0, wire_home[f"q{q0}"], "home")] + [(cq, pt, f"cat_{ax}") for (w, pt), (cq, ax) in active_cat.items() if w == q0]
+                    c1 = [(active_tp[q1][0], active_tp[q1][1], "tp")] if q1 in active_tp else [(q1, wire_home[f"q{q1}"], "home")] + [(cq, pt, f"cat_{ax}") for (w, pt), (cq, ax) in active_cat.items() if w == q1]
+                    chosen = None
+                    for pq0, qp0, m0 in c0:
+                        for pq1, qp1, m1 in c1:
+                            if qp0 != qp1 or (m0.startswith("cat_") and m1.startswith("cat_")):
+                                continue
+                            if m0 == "cat_Z" and op.name not in {"cx", "cz", "cp", "crz", "rzz"}:
+                                continue
+                            if m0 == "cat_X" or (m1 == "cat_Z" and op.name == "cx") or (m1 == "cat_X" and op.name != "cx"):
+                                continue
+                            chosen = (pq0, pq1, qp0)
+                            break
+                        if chosen:
+                            break
+                    if chosen is not None:
+                        pq0, pq1, qp = chosen
+                        assert phys_qpu[pq0] == phys_qpu[pq1] == qp
+                        dqc.append(op, [pq0, pq1])
+                    else:
+                        pq0 = active_tp[q0][0] if q0 in active_tp else q0
+                        pq1 = active_tp[q1][0] if q1 in active_tp else q1
+                        assert phys_qpu[pq0] != phys_qpu[pq1]
+                        dqc.append(op, [pq0, pq1])
+                        ebits_spent += 1
+
+            for b_idx, b in enumerate(bursts):
+                if b_idx in opened and b_idx not in closed and b["t_end"] <= t:
+                    w_idx = int(b["source_wire"][1:])
+                    pt = b["target_qpu"]
+                    cq = burst_cq[b_idx]
+                    closed.add(b_idx)
+                    if b["protocol"] == "tp_comm":
+                        dqc.swap(w_idx, cq)
+                        ebits_spent += 1
+                        del active_tp[w_idx]
+                    else:
+                        _, axis = active_cat.pop((w_idx, pt))
+                        if axis == "Z":
+                            dqc.cx(w_idx, cq)
+                        else:
+                            dqc.h(cq)
+                            dqc.cx(cq, w_idx)
+                            dqc.h(cq)
+                    comm_free[pt].append(cq)
+
+        assert ebits_spent == agg["aggregated_ebits"], f"{cname}: sim={ebits_spent} != agg={agg['aggregated_ebits']}"
+        sv_orig = Statevector.from_instruction(qc)
+        sv_dist = Statevector.from_instruction(dqc)
+        sv_expected = Statevector.from_label("0" * (2 * k)).tensor(sv_orig)
+        fidelity = float(np.abs(np.vdot(sv_expected.data, sv_dist.data)) ** 2)
+        assert np.isclose(fidelity, 1.0, atol=1e-10), f"{cname}: fidelity={fidelity}"

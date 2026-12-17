@@ -117,11 +117,9 @@ python -m benchmarks.external_vs_internal_comparison --suite
 python -m benchmarks.external_vs_internal_comparison
 ```
 
-The `--suite` run evaluates all 26 active entanglement-based cutters across **8 diverse MQT Bench circuits** (`cdkm_ripple_carry_adder`, `vbe_ripple_carry_adder`, `wstate`, `qft`, `qpeexact`, `ae`, `vqe_real_amp`, `qaoa`) under heterogeneous capacities, while the default run evaluates all **30 active cutters** (including classical circuit cutting $\Gamma^2$) on `cdkm_ripple_carry_adder` ($n=16$, depth 170, `[5, 4, 4, 3]`):
+The `--suite` run evaluates all 26 active entanglement-based cutters across **8 diverse MQT Bench circuits** (`cdkm_ripple_carry_adder`, `vbe_ripple_carry_adder`, `wstate`, `qft`, `qpeexact`, `ae`, `vqe_real_amp`, `qaoa`) under heterogeneous capacities and produces the headline suite-average figure (you can also run without `--suite` to inspect any single circuit including classical circuit-cutting $\Gamma^2$):
 
 ![Apples-to-apples 8-circuit MQT Bench entanglement suite](img/external_vs_internal_mqtbench_suite.svg)
-
-![MQT Bench comparison stage: internal HDH cutters vs. external DQC and circuit-cutting libraries](img/external_vs_internal_cdkm_ripple_carry_adder_n16.svg)
 
 ---
 
