@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
+
+HDH can now convert measurement patterns to and from
+[Graphix](https://graphix.readthedocs.io). Nothing changes for existing code.
 
 ### Added
 
