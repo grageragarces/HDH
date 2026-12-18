@@ -15,6 +15,7 @@ from hdh.hamilton.parametric_ansatz import koenig_bipartite_mvc
 class Copy(NamedTuple):
     """A copy of a qubit on another device."""
     qubit: int
+    basis: str    # in which gates must be diagonal to use the copy, "Z" for a control
     version: int  # goes up when the qubit changes or moves, which ends its copies
     home: int     # device of the qubit itself
     device: int   # device of the copy

@@ -4,7 +4,9 @@ import random
 
 import pytest
 from qiskit import QuantumCircuit
-from qiskit.circuit.library import CCXGate, CCZGate, CPhaseGate, CXGate, CZGate, RZZGate
+from qiskit.circuit.library import (
+    CCXGate, CCZGate, CPhaseGate, CXGate, CZGate, HGate, RXGate, RXXGate, RYYGate, RZGate, RZZGate,
+)
 
 from hdh.converters import from_qiskit, to_distributed_qiskit
 from hdh.passes.cut import compute_cut, cost
@@ -121,29 +123,31 @@ class TestSavings:
         assert sorted(_transfers(result)) == [("telegate", "q3", 0), ("telegate", "q4", 0)]
         _assert_equivalent(qc, result)
 
-    @pytest.mark.parametrize("seed", range(30))
+    @pytest.mark.parametrize("seed", range(40))
     def test_no_choice_of_copies_is_better(self, seed):
         """Compare with every way of choosing which qubit to copy, for each gate."""
+        # Each gate, with the basis in which it is diagonal on each of its qubits, if any.
+        # A copy made in one basis works until a gate that isn't diagonal in it.
+        gates = [(HGate(), "-"), (RXGate(0.3), "X"), (RZGate(0.3), "Z"), (CXGate(), "ZX"),
+                 (CZGate(), "ZZ"), (CPhaseGate(0.7), "ZZ"), (RZZGate(0.4), "ZZ"),
+                 (RXXGate(0.4), "XX"), (RXXGate(0.9), "XX"), (RYYGate(0.5), "YY")]
         rng = random.Random(seed)
         n, devices = 5, [0, 0, 1, 1, rng.randrange(3)]
-        qc, cut_gates, changes = _start(n), [], [0] * n
+        qc, cut_gates = _start(n), []
+        changes = {(q, basis): 0 for q in range(n) for basis in "XYZ"}
         while len(cut_gates) < 9:
-            a, b = rng.sample(range(n), 2)
-            kind = rng.choice(["h", "cx", "cz", "cz", "cp", "rzz"])
-            if kind == "h":
-                qc.h(a)
-                changes[a] += 1
-                continue
-            qc.append({"cx": CXGate(), "cz": CZGate(), "cp": CPhaseGate(0.7),
-                       "rzz": RZZGate(0.4)}[kind], [a, b])
-            if devices[a] != devices[b]:
-                # A copy is known by its qubit, how often that had changed, and where it is.
-                copies = [(a, changes[a], devices[b])]
-                if kind != "cx":
-                    copies.append((b, changes[b], devices[a]))
+            gate, bases = rng.choice(gates)
+            qubits = rng.sample(range(n), gate.num_qubits)
+            qc.append(gate, qubits)
+            if len({devices[q] for q in qubits}) == 2:
+                a, b = qubits
+                copies = [(a, bases[0], changes[a, bases[0]], devices[b])]
+                if gate.name != "cx":  # either qubit can be copied
+                    copies.append((b, bases[1], changes[b, bases[1]], devices[a]))
                 cut_gates.append(copies)
-            if kind == "cx":
-                changes[b] += 1
+            for q, diagonal in zip(qubits, bases):
+                for basis in set("XYZ") - {diagonal}:
+                    changes[q, basis] += 1
         fewest = min(len(set(choice)) for choice in itertools.product(*cut_gates))
 
         groups = [[q for q in range(n) if devices[q] == d] for d in range(3)]
@@ -199,6 +203,31 @@ class TestWhenACopyStops:
         qc.cx(0, 3)
         result = _distribute(qc, [0, 1], [2, 3])
         assert result.ebits == 1
+        _assert_equivalent(qc, result)
+
+    @pytest.mark.parametrize("gate, between, pairs", [
+        ("rxx", "rx", 1), ("rxx", "x", 1), ("rxx", "rz", 2), ("rxx", "ry", 2),
+        ("ryy", "ry", 1), ("ryy", "y", 1), ("ryy", "rz", 2), ("ryy", "rx", 2),
+        ("rzz", "rz", 1), ("rzz", "z", 1), ("rzz", "rx", 2), ("rzz", "ry", 2),
+    ])
+    def test_a_copy_in_another_basis(self, gate, between, pairs):
+        """RXX and RYY can share a copy too, but other gates end it than for a control."""
+        qc = _start(4)
+        getattr(qc, gate)(0.6, 0, 2)
+        getattr(qc, between)(*([0.3] if between[0] == "r" else []), 0)
+        getattr(qc, gate)(0.8, 0, 3)
+        result = _distribute(qc, [0, 1], [2, 3])
+        assert _transfers(result) == [("telegate", "q0", 1)] * pairs
+        _assert_equivalent(qc, result)
+
+    def test_gates_in_different_bases_need_their_own_copies(self):
+        qc = _start(4)
+        qc.rzz(0.6, 0, 2)
+        qc.rxx(0.7, 0, 3)
+        qc.h(2)  # so that a copy of qubit 2 can't do both rzz gates instead
+        qc.rzz(0.8, 0, 2)
+        result = _distribute(qc, [0, 1], [2, 3])
+        assert result.ebits == 3
         _assert_equivalent(qc, result)
 
     def test_a_move_needs_a_new_pair(self):

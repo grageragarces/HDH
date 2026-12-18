@@ -451,7 +451,7 @@ Each cut is replaced by a communication primitive, teledata or telegate. Both us
 
 ![Teledata circuit](img/teledata.svg){ width=700 }
 
-**Telegate** runs a gate across two QPUs while its control stays where it is. The first measurement and correction make ``bell_b`` a copy of the control, which then controls the gate locally on QPU B; the second ones undo the copy. Here the gate is a CNOT:
+**Telegate** runs a gate across two QPUs while its control stays where it is. The first measurement and correction make ``bell_b`` a copy of the control, which then controls the gate locally on QPU B; the second ones undo the copy. Here the gate is a CNOT, but gates without a control, such as ``rxx``, ``ryy`` and ``ecr``, can use it too:
 
 ![Telegate circuit](img/telegate.svg){ width=700 }
 
@@ -466,7 +466,7 @@ print(telegate().draw())         # remote CNOT
 print(telegate(ZGate()).draw())  # remote CZ
 ```
 
-By default the option needing fewest Bell pairs is chosen for each gate; pass ``primitives=["teledata"]`` or ``primitives=["telegate"]`` to allow only one. Telegate alone can't move a qubit, so it needs a partition that keeps every qubit on one QPU, such as the bins from ``metis_telegate``, and gates that have a control.
+By default the option needing fewest Bell pairs is chosen for each gate; pass ``primitives=["teledata"]`` or ``primitives=["telegate"]`` to allow only one. Telegate alone can't move a qubit, so it needs a partition that keeps every qubit on one QPU, such as the bins from ``metis_telegate``, and gates that can use it (a ``swap`` can't).
 
 In the circuit, QPU ``i`` owns the registers ``qpu<i>`` (its qubits) and ``qpu<i>_comm`` (its Bell pair halves, which come on top of the capacity given to the partitioner). ``distributed.to_hdh()`` returns the distributed circuit as an HDH, along with the nodes of each QPU.
 

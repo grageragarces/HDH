@@ -73,6 +73,9 @@
   Cutting one used to cost no quantum communication, so partitioners could split these
   gates for free.
 
+- `to_distributed_qiskit` uses one entangled pair for an `rxx`, `ryy` or `ecr` gate between
+  two devices (#123). It used to teleport a qubit there and back, which takes two.
+
 ### Changed
 
 - Circuits with a conditional gate on several qubits get a different HDH, with the same

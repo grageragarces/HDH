@@ -1267,19 +1267,7 @@ class _HybridQiskitDistributor(_Distributor):
             if len({*before, *after}) > 1:
                 role = EdgeRole.TELEGATE if shared else EdgeRole.TELEDATA
                 self.edge_roles[stage2_edge] = role.value
-            copies = {}
-            for i, q in enumerate(op.qubits):
-                if i in shared:
-                    copies[i] = self._share(q, device, gate_time)
-                else:
-                    self._move(q, device, gate_time)
-            operands = [
-                copies[i] if i in copies else self.at[q][1]
-                for i, q in enumerate(op.qubits)
-            ]
-            self._apply(op, gate, operands, device, gate_time)
-            for i, copy in copies.items():
-                self._unshare(op.qubits[i], copy, device)
+            self._run_gate(op, gate, device, shared, gate_time)
 
         for q, post_dev in zip(op.qubits, after):
             if self.at[q][0] != post_dev:

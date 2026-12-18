@@ -4,21 +4,23 @@ import random
 import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit.library import (
-    CCXGate, CPhaseGate, CSwapGate, CXGate, CYGate, CZGate, HGate, RXGate, RZGate,
-    SwapGate, TGate, get_standard_gate_name_mapping, iSwapGate,
+    CCXGate, CPhaseGate, CSwapGate, CXGate, CYGate, CZGate, ECRGate, HGate, RXGate, RXXGate,
+    RYYGate, RZGate, SwapGate, TGate, get_standard_gate_name_mapping, iSwapGate,
 )
 
 from hdh.converters import from_qiskit, to_distributed_qiskit
 from hdh.models.circuit import Circuit
 from hdh.models.mbqc import MBQC
-from hdh.passes.cut import compute_cut, cost, metis_telegate
+from hdh.passes.cut import (
+    apply_hybrid_cut, compute_cut, cost, is_hybrid_cut_compatible, metis_telegate,
+)
 from hdh.passes.primitives import BELL_LABEL
 
 from .dynamic_sim import fidelity_on, run_branch
 
 ONE_QUBIT = [HGate(), TGate(), RXGate(0.7), RZGate(1.1)]
 MULTI_QUBIT = [CXGate(), CYGate(), CZGate(), CPhaseGate(0.9), SwapGate(), iSwapGate(),
-               CCXGate(), CSwapGate()]
+               CCXGate(), CSwapGate(), RXXGate(0.8), RYYGate(0.6), ECRGate()]
 
 
 def _random_circuit(rng, n_qubits=3, depth=8):
@@ -243,6 +245,21 @@ class TestResources:
             assert _cut_quantum_edges(hdh, nodes) == set(result.edge_roles)
         assert quantum_costs == [1, 1]
         assert pairs[0] == pairs[1] >= 1
+
+    @pytest.mark.parametrize("gate", [
+        param for param in _every_gate_on_several_qubits() if param.values[0].num_qubits == 2])
+    def test_pairs_for_one_gate(self, gate):
+        """RXX, RYY and ECR used to take two pairs, where the hybrid cutter planned one (#123)."""
+        qc = QuantumCircuit(2)
+        qc.append(gate, [0, 1])
+        hdh = from_qiskit(qc)
+        nodes = [{n for n in hdh.nodes if hdh.wire_of[n] == wire} for wire in ("q0", "q1")]
+        needs_two = gate.name in ("swap", "iswap", "dcx", "xx_minus_yy", "xx_plus_yy")
+        for share_pairs in (False, True):
+            result = to_distributed_qiskit(hdh, nodes, share_pairs=share_pairs)
+            assert result.ebits == (2 if needs_two else 1)
+        if is_hybrid_cut_compatible(hdh)[0]:
+            assert apply_hybrid_cut(hdh, nodes, max_gamma_sq=1.0).remaining_ebits == result.ebits
 
     def test_communication_qubits_are_reused(self):
         qc = QuantumCircuit(2)
