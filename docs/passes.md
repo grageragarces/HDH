@@ -10,12 +10,17 @@ The `hdh/passes` directory provides both **built-in HDH partitioners** (in `hdh/
 
 ### Built-in HDH Partitioners at a Glance
 
-| Function (`hdh.passes.cut`) | Operates On | Communication Model | Hard Qubit Caps | Heterogeneous Caps | Topology (`dist`) | Supported HDH Models |
+| Function / Registry Key | Operates On | Communication Model | Hard Qubit Caps | Heterogeneous Caps | Topology (`dist`) | Supported HDH Models |
 |---|---|---|---|---|---|---|
-| `compute_cut` | HDH nodes (temporal frontier) | Combined teledata + telegate | Yes (guaranteed whenever $\sum \text{cap} \ge n$) | Yes | Yes | Circuit, MBQC, QW, QCA, Hamilton |
-| `kahypar_cutter` | Qubit-level HDH hypergraph | Telegate (static qubit assignment) | Via block-weight cap | Yes | No | Circuit, MBQC, QW, QCA, Hamilton |
+| `compute_cut` (`hdh_compute_cut`) | HDH nodes (temporal frontier) | Combined teledata + telegate | Yes (guaranteed whenever $\sum \text{cap} \ge n$) | Yes | Yes | Circuit, MBQC, QW, QCA, Hamilton |
+| `hdh_compute_cut_koenig` (`compute_cut` + `aggregate_koenig_pairs`) | HDH nodes + fused phase gadgets | Cat-embedding (exact König MVC, pure Python) | Yes | Yes | Yes | Circuit, MBQC, QW, QCA, Hamilton |
+| `hdh_commhg_kahypar` (`extract_commuting_hypergraph` + KaHyPar + König) | Multi-pin commuting-block hypergraph | Cat-embedding (`km1` + exact König MVC) | Yes (uses fewest QPUs under slack) | Yes | No | Circuit, MBQC, QW, QCA, Hamilton |
+| `kahypar_cutter` (`hdh_kahypar` / `hdh_kahypar_agg`) | Qubit-level HDH hypergraph | Telegate (`0c`) or Cat/TP bursts (`+2c`) | Via block-weight cap | Yes | No | Circuit, MBQC, QW, QCA, Hamilton |
 | `kahypar_cutter_nodebalanced` | Node-level HDH hypergraph | Teledata + telegate (unconstrained qubits) | No (balances HDH node count only) | No | No | Circuit, MBQC, QW, QCA, Hamilton |
 | `metis_telegate` | Qubit interaction graph (2-qubit edges) | Telegate (static qubit assignment) | Uniform scalar cap via overflow repair | No | No | Circuit, MBQC, QW, QCA, Hamilton |
+| `hybrid_knapsack_cutter` / `apply_hybrid_cut` | HDH partition seam | Hybrid Bell pairs + Joint-LOCC / $\mathbb{F}_2$ circuit cutting | Preserves base partition caps | Yes | Via base partition | Circuit, MBQC, Hamilton |
+
+> Looking to benchmark your own custom cutter against HDH and SOTA compilers across capacity regimes, network topologies, and noisy interconnects? See the step-by-step [Benchmarking Tutorial](external_cutters.md#tutorial-benchmarking-your-cutter-against-sota).
 
 ### Default cut algorithm
 

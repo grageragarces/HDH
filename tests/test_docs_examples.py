@@ -65,10 +65,17 @@ def test_examples_work(page, tmp_path, monkeypatch):
         assert not (os.environ.get("CI") and sys.version_info >= (3, 11)), f"{missing} not installed"
         pytest.skip(f"needs {', '.join(missing)}")
 
+    from hdh.passes.external import runner as ext_runner
+
+    saved_registry = dict(ext_runner._REGISTRY)
     matplotlib.use("Agg")
     monkeypatch.chdir(tmp_path)  # some examples save plots
-    run_examples(text, page.relative_to(ROOT))
-    matplotlib.pyplot.close("all")
+    try:
+        run_examples(text, page.relative_to(ROOT))
+    finally:
+        ext_runner._REGISTRY.clear()
+        ext_runner._REGISTRY.update(saved_registry)
+        matplotlib.pyplot.close("all")
 
 
 class TestRunExamples:
