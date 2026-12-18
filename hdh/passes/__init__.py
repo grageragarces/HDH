@@ -9,7 +9,10 @@ from .hybrid_cut import (
 from .primitives import teledata, telegate
 from .comm_schedule import (
     aggregate_comm_bursts,
+    aggregate_koenig_pairs,
     communication_layers,
     communication_metrics,
+    extract_commuting_hypergraph,
+    extract_fused_hdh_ops,
     pack_matching_rounds,
 )

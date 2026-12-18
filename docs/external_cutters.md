@@ -19,6 +19,8 @@ This separation ensures fair, apples-to-apples comparisons on circuit workloads 
 
 | Registry Key | Library / Tool | Category | Runs on HDH | Env Tier | Heterogeneous Caps | Topology Aware | Notes & Requirements |
 |---|---|---|---|---|---|---|---|
+| `hdh_commhg_kahypar` | HDH CommHG-KaHyPar + König | HDH Native | Yes | Optional extra (`kahypar`) | Yes | No | Multi-pin commuting-block hypergraph (`km1` = Cat e-bits) + phase-gadget fusion + exact König MVC pair sharing |
+| `hdh_compute_cut_koenig` | HDH `compute_cut` + König | HDH Native | Yes | Built-in | Yes | Yes | Pure-Python `compute_cut` + phase-gadget fusion + exact König MVC pair sharing (zero external deps) |
 | `hdh_compute_cut` | HDH `compute_cut` | HDH Native | Yes | Built-in | Yes | Yes | Capacity-aware temporal greedy (combined teledata + telegate, 0 aux comm qubits) |
 | `hdh_compute_cut_agg` | HDH `compute_cut` + Cat/TP-agg | HDH Native | Yes | Built-in | Yes | Yes | `compute_cut` + HDH causal Cat-comm/TP-comm burst aggregation (+2 aux comm qubits/QPU) |
 | `hdh_kahypar` | HDH `kahypar_cutter` | HDH Native | Yes | Optional extra (`kahypar`) | Yes | No | Qubit-level KaHyPar hypergraph partitioning (0 aux comm qubits) |
@@ -117,7 +119,7 @@ python -m benchmarks.external_vs_internal_comparison --suite
 python -m benchmarks.external_vs_internal_comparison
 ```
 
-The `--suite` run evaluates all 26 active entanglement-based cutters across **8 diverse MQT Bench circuits** (`cdkm_ripple_carry_adder`, `vbe_ripple_carry_adder`, `wstate`, `qft`, `qpeexact`, `ae`, `vqe_real_amp`, `qaoa`) under heterogeneous capacities and produces the headline suite-average figure (you can also run without `--suite` to inspect any single circuit including classical circuit-cutting $\Gamma^2$):
+The `--suite` run evaluates all 28 active entanglement-based cutters across **8 diverse MQT Bench circuits** (`cdkm_ripple_carry_adder`, `vbe_ripple_carry_adder`, `wstate`, `qft`, `qpeexact`, `ae`, `vqe_real_amp`, `qaoa`) under heterogeneous capacities and produces the headline suite-average figure (you can also run without `--suite` to inspect any single circuit including classical circuit-cutting $\Gamma^2$):
 
 ![Apples-to-apples 8-circuit MQT Bench entanglement suite](img/external_vs_internal_mqtbench_suite.svg)
 
@@ -127,7 +129,7 @@ The `--suite` run evaluates all 26 active entanglement-based cutters across **8 
 python -m benchmarks.mqtbench_scaling_suite --sizes 20,30,40,50,75,100 --regime-n 40 --timeout 45
 ```
 
-This evaluates 13 representative cutters across 6 MQT Bench families from $n = 20$ to $n = 100$ qubits (peak RSS ~630 MB) and 5 capacity regimes at $n \approx 40$ ($k = 4, 6, 8$ QPUs, tight vs. +25% loose slack), producing both summary and per-family editable vector figures:
+This evaluates 15 representative cutters across 6 MQT Bench families from $n = 20$ to $n = 100$ qubits (peak RSS ~630 MB) and 5 capacity regimes at $n \approx 40$ ($k = 4, 6, 8$ QPUs, tight vs. +25% loose slack), producing both summary and per-family editable vector figures:
 
 ![Scaled MQT Bench comparison across n=20-100 and 5 capacity regimes](img/external_vs_internal_mqtbench_scaling.svg)
 
