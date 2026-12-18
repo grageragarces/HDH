@@ -2,6 +2,7 @@
 The HDH library is described in the following **journal article**:
 
 * [Journal of Open Source Software](https://joss.theoj.org/papers/10.21105/joss.10912) (2026): HDH: A Python Library for Hypergraph-Based Distributed Quantum Computing Partitioning
+* [arXiv:2605.01974](https://arxiv.org/abs/2605.01974) (2026): On the Distortion of Partitioning Performance by Random Quantum Circuits
 
 If you use HDH in your work, please cite it:
 

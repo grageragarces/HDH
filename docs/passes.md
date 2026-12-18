@@ -1,12 +1,21 @@
 # HDH Partitioning Utilities
 
-Here is an overview of the partitioning utilities available in the HDH library.
+Here is an overview of the partitioning utilities available in the HDH library. For benchmarking HDH's internal cutters against external DQC compilers, circuit-cutting libraries, and classical hypergraph partitioners (including isolated comparison environments), see [External Cutters & SOTA Benchmarks](external_cutters.md).
 
 ---
 
 ## Partitioning HDHs for Distribution
 
-The `hdh/passes` directory contains scripts for partitioning and manipulating HDH graphs. The primary file for partitioning is `cut.py`, which offers two main approaches: a greedy, HDH-aware method and a METIS-based method operating on a qubit graph representation (telegate).
+The `hdh/passes` directory provides both **built-in HDH partitioners** (in `hdh/passes/cut.py`) and a **unified external comparison layer** (in `hdh/passes/external/`) for evaluating HDH alongside classical hypergraph/DAG partitioners, external Distributed Quantum Computing (DQC) compilers, and classical circuit-cutting libraries.
+
+### Built-in HDH Partitioners at a Glance
+
+| Function (`hdh.passes.cut`) | Operates On | Communication Model | Hard Qubit Caps | Heterogeneous Caps | Topology (`dist`) | Supported HDH Models |
+|---|---|---|---|---|---|---|
+| `compute_cut` | HDH nodes (temporal frontier) | Combined teledata + telegate | Yes (guaranteed whenever $\sum \text{cap} \ge n$) | Yes | Yes | Circuit, MBQC, QW, QCA, Hamilton |
+| `kahypar_cutter` | Qubit-level HDH hypergraph | Telegate (static qubit assignment) | Via block-weight cap | Yes | No | Circuit, MBQC, QW, QCA, Hamilton |
+| `kahypar_cutter_nodebalanced` | Node-level HDH hypergraph | Teledata + telegate (unconstrained qubits) | No (balances HDH node count only) | No | No | Circuit, MBQC, QW, QCA, Hamilton |
+| `metis_telegate` | Qubit interaction graph (2-qubit edges) | Telegate (static qubit assignment) | Uniform scalar cap via overflow repair | No | No | Circuit, MBQC, QW, QCA, Hamilton |
 
 ### Default cut algorithm
 
@@ -234,6 +243,129 @@ Two versions are included (qubit and node based):
 * Vertices are *HDH nodes* (time-expanded).
 * Balance is therefore in **node count**, not in unique logical qubits.
 * As a result, it can produce partitions that look well-balanced to KaHyPar but **do not respect logical-qubit capacity** (this is kind of not respected by the other version either, but this one is even more egregious as it doesn't know if a node would require a new active qubit in use).
+
+---
+
+### Overview of External & State-of-the-Art Partitioners
+
+Beyond the four built-in partitioners in `cut.py`, `hdh.passes.external` integrates external hypergraph/DAG partitioners, DQC compilers, and classical circuit-cutting libraries under a single `ComparisonResult` schema so users can benchmark HDH directly against state-of-the-art alternatives.
+
+> **Important distinction:** Only HDH's built-in cutters and the **HDH-native classical partitioners** below run directly on an `HDH` directed hypergraph across all computational models (Circuit, MBQC, QW, QCA, Hamilton). External DQC compilers and circuit-cutting libraries operate strictly on **translated quantum circuits** (often in separate isolated Python environments under `benchmarks/external/`) and raise `ValueError` on non-circuit HDHs. For full setup instructions and dependency requirements, see [External Cutters & SOTA Benchmarks](external_cutters.md).
+
+#### 1. HDH-Native Classical Hypergraph, Graph, Acyclic DAG & Exact Backends
+
+Every backend below operates directly on `HDH` (via `hdh.wire_of` or HDH's causal node DAG) and works across **all** HDH models:
+
+* **Mt-KaHyPar** (`mtkahypar`, [GitHub](https://github.com/kahypar/mt-kahypar)) — Multithreaded multilevel hypergraph partitioner succeeding KaHyPar, supporting exact individual block weights (heterogeneous QPU capacities) and optional static mapping onto a target QPU network graph via `create_target_graph`. Reference: Schlag et al., *High-Quality Hypergraph Partitioning*, ACM JEA 27 (2023), [doi:10.1145/3529090](https://doi.org/10.1145/3529090).
+* **PyMetis** (`pymetis`, [GitHub](https://github.com/inducer/pymetis)) — Maintained Python bindings bundling METIS directly (no external system `libmetis` required). Partitions HDH's weighted qubit interaction graph using recursive/k-way multilevel partitioning with optional heterogeneous target partition weights (`tpwgts`). Reference: Karypis & Kumar, *A Fast and High Quality Multilevel Scheme for Partitioning Irregular Graphs*, SIAM J. Sci. Comput. 20(1) (1998), [doi:10.1137/S1064827595287997](https://doi.org/10.1137/S1064827595287997).
+* **KaMinPar** (`kaminpar`, [GitHub](https://github.com/KaHIP/KaMinPar)) — Parallel deep multilevel graph partitioner operating on HDH's weighted qubit interaction graph with exact per-block maximum weights. Reference: Gottesbüren et al., *Deep Multilevel Graph Partitioning*, ESA 2021, [arXiv:2105.02022](https://arxiv.org/abs/2105.02022).
+* **KaHIP `KaFFPa`** (`kahip_kaffpa`, [GitHub](https://github.com/KaHIP/KaHIP), MIT) — Karlsruhe High Quality Partitioning multilevel graph partitioner (`STRONG` configuration) over HDH's weighted qubit interaction graph with uniform block balance. Reference: Sanders & Schulz, *Think Locally, Act Globally: Highly Balanced Graph Partitioning*, SEA 2013, [doi:10.1007/978-3-642-38527-8_16](https://doi.org/10.1007/978-3-642-38527-8_16).
+* **SCOTCH `gmap`** (`scotch_gmap`, [Inria GitLab](https://gitlab.inria.fr/scotch/scotch), CeCILL-C isolated CLI) — Dual-recursive-bipartitioning static mapper that maps HDH's weighted qubit interaction graph natively onto **heterogeneous QPU capacities** (`cmpltw`) and arbitrary **pairwise QPU distance topologies** (`deco 0`), exported via `export_scotch_graph` and `export_scotch_arch`. Reference: Pellegrini, *SCOTCH and LIBSCOTCH 7.0 User's Guide*, Inria Bordeaux (2023); Pellegrini & Roman, *Scotch: A Software Package for Static Mapping by Dual Recursive Bipartitioning of Process and Architecture Graphs*, HPCN 1996, [doi:10.1007/3-540-61142-8_588](https://doi.org/10.1007/3-540-61142-8_588).
+* **FREIGHT** (`freight_streaming`, [GitHub](https://github.com/KaHIP/FREIGHT), MIT isolated CLI) — Fast multi-pass streaming hypergraph partitioner optimizing connectivity (`km1`) over HDH's node-centric netlist (`export_freight_netl`) with uniform balance constraints. Reference: Faraj, Schlag, & Schulz, *FREIGHT: Fast Streaming Hypergraph Partitioning*, SEA 2023, [doi:10.4230/LIPIcs.SEA.2023.15](https://doi.org/10.4230/LIPIcs.SEA.2023.15).
+* **Exact Static Qubit ILP** (`exact_ilp`, [SciPy / HiGHS](https://highs.dev/)) — License-free mixed-integer linear program (MILP) formulated directly over HDH's qubit-level hypergraph with exact hard per-QPU capacity constraints and symmetry breaking. Provides a proven optimal static-placement reference on small-to-medium workloads. Reference: Huangfu & Hall, *Parallelizing the dual revised simplex method*, Math. Prog. Comp. 10 (2018), [doi:10.1007/s12532-017-0130-5](https://doi.org/10.1007/s12532-017-0130-5).
+* **dagP** (`dagp_acyclic`, [GitHub](https://github.com/GT-TDAlab/dagP), LGPL-3.0 isolated CLI) — Multilevel **acyclic DAG partitioner** (`rMLGP`) applied directly to HDH's causal node-level DAG (exported via `export_hdh_dag_dot`). Guarantees an acyclic quotient graph across partitions (preventing cyclic inter-QPU causal loops), while balancing DAG node counts rather than unique logical qubits — illustrating why HDH's logical-qubit capacity accounting is essential even for directed/acyclic partitioners. Reference: Herrmann, Özkaya, Uçar, Kaya, & Çatalyürek, *Multilevel Algorithms for Acyclic Partitioning of Directed Acyclic Graphs*, SIAM J. Sci. Comput. 41(4), A2117–A2145 (2019), [doi:10.1137/18M1176865](https://doi.org/10.1137/18M1176865).
+* **mlDHGP** (`mldhgp_acyclic`, [GitHub `DHGP` branch](https://github.com/DanielSeemaier/kahypar/tree/DHGP), GPLv3 external CLI) — Multilevel **directed acyclic hypergraph partitioner** extending KaHyPar with multi-head/multi-tail directed hyperedges (exported natively from HDH via `export_hdh_dhgr`), `acyclic_topord` initial partitioning, and acyclic 2-way/k-way FM refinement. Like `dagP`, it balances node counts rather than unique logical qubits, and is invoked strictly as an external CLI outside MIT-licensed `hdh`. Reference: Popp, Schlag, Schulz, & Seemaier, *Multilevel Acyclic Hypergraph Partitioning*, ALENEX 2021, [arXiv:2002.02962](https://arxiv.org/abs/2002.02962).
+* **hMETIS & PaToH** (`hmetis_cli`, `patoh_cli`, [UMN Karypis Lab](http://glaros.dtc.umn.edu/gkhome/metis/hmetis/overview)) — Optional subprocess wrappers around user-supplied non-commercial `shmetis`/`hmetis` (`HDH_HMETIS_BIN`) and `patoh` (`HDH_PATOH_BIN`) binaries using HDH's `.hgr` (`export_hgr`) and `.patoh` (`export_patoh`) exporters. Never bundled in `hdh`. References: Karypis et al., *Multilevel Hypergraph Partitioning: Application in VLSI Domain*, DAC 1997; Çatalyürek & Aykanat, *Hypergraph-Partitioning-Based Decomposition for Parallel Sparse-Matrix Vector Multiplication*, IEEE TPDS 10(7) (1999), [doi:10.1109/71.780863](https://doi.org/10.1109/71.780863).
+
+#### 2. External Entanglement-Based DQC Compilers (Circuit-Only)
+
+These frameworks minimize physical e-bits / remote gates across networked QPUs on a translated circuit (not on HDH):
+
+* **DISQCO** (`disqco_mlfm`, `disqco_fgp_roee`, [GitHub](https://github.com/felix-burt/disqco), isolated `qiskit==1.2.4` env) — Constructs a temporally extended circuit hypergraph grouping consecutive shared-control gates, then optimizes qubit and gate teleportations via multilevel Fiduccia–Mattheyses refinement (`MLFM`) over heterogeneous QPU networks, alongside an implementation of Baker et al.'s `FGP-rOEE`. Reference: Burt, Chen, & Leung, *A multilevel framework for partitioning quantum circuits*, Quantum 10, 1984 (2026), [doi:10.22331/q-2026-01-22-1984](https://doi.org/10.22331/q-2026-01-22-1984); Baker et al., *Time-Sliced Quantum Circuit Partitioning for Modular Architectures*, ACM MICRO 2020.
+* **AutoComm** (`autocomm_pymetis`, `autocomm_sequential`, [GitHub](https://github.com/anbangw/AutoComm), isolated env) — Communication-aggregation compiler pass that detects burst communication patterns on top of a given static qubit-to-QPU mapping and automatically selects between Cat-entangler (`Cat-comm`) and teleportation (`TP-comm`) protocols (assuming 2 auxiliary communication qubits per QPU). In HDH's harness it is paired explicitly with both a PyMetis initial placement and a sequential block placement. Reference: Wu et al., *AutoComm: A Framework for Enabling Efficient Communication in Distributed Quantum Programs*, MICRO 2022, [doi:10.1109/MICRO56248.2022.00074](https://doi.org/10.1109/MICRO56248.2022.00074).
+* **Quantinuum `pytket-dqc`** (`pytket_dqc_annealing`, [GitHub](https://github.com/Quantinuum/pytket-dqc), isolated `pytket` + Graphviz env) — Rebases the circuit via `DQCPass` and embeds/partitions it across a heterogeneous `NISQNetwork` to minimize entanglement-assisted LOCC e-bits (`PartitioningAnnealing`, `PartitioningHeterogeneous`, `CoverEmbeddingSteiner`). Reference: Andrés-Martínez & Heunen, *Automated distribution of quantum circuits via hypergraph partitioning*, Phys. Rev. A 100, 032308 (2019), [doi:10.1103/PhysRevA.100.032308](https://doi.org/10.1103/PhysRevA.100.032308); Andrés-Martínez, Ghosh, & Heunen, *Distributing circuits over heterogeneous, modular quantum computing network architectures*, [arXiv:2305.14148](https://arxiv.org/abs/2305.14148) (2023).
+* **memQ DQC (`memq-dqc`)** (`memq_dqc_hypergraph`, `memq_dqc_interaction`, `memq_dqc_interaction_static`, [GitHub](https://github.com/memQGit/dqc), isolated `qiskit>=2.3` env) — Modular, topology-aware DQC compiler supporting swappable hypergraph and windowed/static interaction partitioners followed by inter-QPU routing and distributed OpenQASM 3 extraction. Reference: *A Modular, Topology-Aware Software Stack for Entanglement-Based Distributed Quantum Computing*, [arXiv:2609.15728](https://arxiv.org/abs/2609.15728) (2026).
+* **Qevedo Multicore (`HQA` & `FGP-rOEE`)** (`qevedo_hqa`, `qevedo_fgp_roee`, [GitHub](https://github.com/qevedo/qcc)) — Rust-backed Python compiler implementing temporal slice-by-slice **Hungarian Qubit Assignment (HQA)** via Kuhn–Munkres bipartite matching with two-qubit lookahead weights, as well as `FGP-rOEE`, over uniform-capacity multicore topologies. Reference: Escofet, Ovide, Almudever, Alarcón, & Abadal, *Hungarian Qubit Assignment for Optimized Mapping of Quantum Circuits on Multi-Core Architectures*, IEEE Computer Architecture Letters 22(2), 161–164 (2023), [doi:10.1109/LCA.2023.3318857](https://doi.org/10.1109/LCA.2023.3318857).
+* **MSRG Q-DICE** (`qdice_pymetis`, [GitHub](https://github.com/MSRG/Q-DICE), isolated env) — Stitches heterogeneous QPU backends via designated inter-QPU nonlocal port links (`stitch_qpus`) and runs constrained boundary-aware layout search and SWAP routing (`distributed_aware_mapping`) on top of an initial qubit-to-QPU partition (`PyMetis`), reporting the resulting physical nonlocal two-qubit gate traversals (including routed SWAPs across links) and compiled circuit depth. Reference: Silver, Vernec, & Jacobsen, *Q-DICE: Quantum Distributed Interconnect Compiler and Emulator*, [arXiv:2606.11340](https://arxiv.org/abs/2606.11340) (2026).
+
+#### 3. External Classical Circuit-Cutting Libraries (Circuit-Only, Separate $\Gamma^2$ Metric)
+
+Rather than spending physical e-bits, these libraries decompose cross-partition gates or wires via quasiprobability sampling with classical overhead $\Gamma^2$ (evaluated strictly on a separate axis from e-bits):
+
+* **Qiskit Addon Cutting** (`qiskit_addon_cutting`, [GitHub](https://github.com/Qiskit/qiskit-addon-cutting)) — IBM's official wire- and gate-cutting toolkit with automated cut finding (`find_cuts`) and quasiprobability reconstruction. Reference: Piveteau & Sutter, *Circuit knitting with classical communication*, IEEE Trans. Inf. Theory 70(4), 2734–2745 (2024), [doi:10.1109/TIT.2023.3310797](https://doi.org/10.1109/TIT.2023.3310797).
+* **FiQCI QCut** (`qcut_fiqci`, [GitHub](https://github.com/FiQCI/QCut)) — CSC Finland's Qiskit-based gate-cutting and resetless wire-cutting toolkit supporting heterogeneous per-fragment qubit budgets (`finder_max_qubits`).
+* **Qdislib** (`qdislib`, [GitHub](https://github.com/bsc-wdc/qdislib)) — Barcelona Supercomputing Center's HPC distributed circuit-cutting library (`find_cut`) supporting Qiskit, PennyLane, Qibo, and CUDA-Q with optional PyCOMPSs execution. Reference: Tejedor et al., *Orchestrating Quantum-HPC Workflows with Distributed Quantum Circuit Cutting*, SC'25 Workshops (2025), [doi:10.1145/3731599.3767547](https://doi.org/10.1145/3731599.3767547).
+* **PennyLane `qml.qcut`** (`pennylane_qcut`, [Docs](https://docs.pennylane.ai/en/stable/code/qml_qcut.html)) — Automatic graph-based wire-cut placement (`find_and_place_cuts`) reusing HDH's existing `pennylane` optional extra. Reference: Bergholm et al., *PennyLane: Automatic differentiation of hybrid quantum-classical computations*, [arXiv:1811.04968](https://arxiv.org/abs/1811.04968).
+
+---
+
+### Burst Communication Aggregation (`aggregate_comm_bursts`)
+
+By default, `cost(hdh, partitions)` charges **1 e-bit per cut quantum hyperedge** (standard 1-to-1 telegate/teledata with zero auxiliary communication qubits). To enable apples-to-apples comparisons against burst-aggregating compilers such as `AutoComm`, `hdh.passes.comm_schedule.aggregate_comm_bursts(hdh, partitions, comm_qubits_per_qpu=2)` implements an HDH-native, model-agnostic burst compression pass directly over HDH's per-wire causal DAG:
+
+* **Cat-comm bursts (1 e-bit for $m \ge 2$ cut hyperedges):** Groups remote two-qubit hyperedges sharing a wire $w$ on QPU $p_s$ targeting QPU $p_t$ along the same Pauli axis ($Z$ for `cx`-control, `cz`, `crz`, `cp`, or MBQC `e` entanglement edges; $X$ for `cx`-target) whenever intervening operations on $w$ commute with that axis.
+* **TP-comm bursts (2 e-bits for $m \ge 3$ cut hyperedges):** Teleports wire $w$ to an auxiliary communication qubit on $p_t$ (1 e-bit), runs the contiguous burst of remote gates and arbitrary intervening single-qubit gates on $w$ locally on $p_t$, and teleports $w$ back to $p_s$ (1 e-bit) whenever $w$ has no intervening multi-qubit gates outside $p_t$.
+* **Explicit communication-qubit budgeting:** Tracks active target-QPU hold intervals and enforces `comm_qubits_per_qpu` strictly (`0` recovers raw 1-to-1 `cost()`). In `hdh.passes.external`, `hdh_compute_cut_agg` and `hdh_kahypar_agg` pair `compute_cut` and `kahypar_cutter` with `comm_qubits_per_qpu=2` (matching AutoComm's exact hardware assumption).
+
+---
+
+### Comparison: Internal HDH Cutters vs. External Libraries
+
+To avoid drawing conclusions from a single circuit, `benchmarks/external_vs_internal_comparison.py --suite` evaluates all 26 active entanglement-based cutters across **8 diverse real workloads** from **MQT Bench** ([Quetschlich, Burgholzer, & Wille, Quantum 2023](https://doi.org/10.22331/q-2023-07-20-1062)): `cdkm_ripple_carry_adder` ($n=16$), `vbe_ripple_carry_adder` ($n=16$), `wstate` ($n=16$) under heterogeneous capacities `[5, 4, 4, 3]`, and `qft`, `qpeexact`, `ae`, `vqe_real_amp`, `qaoa` ($n=12$) under `[4, 3, 3, 2]`. Backends using 2 auxiliary communication qubits per QPU are explicitly tagged `(+2c)` so protocol assumptions remain strictly apples-to-apples.
+
+![Apples-to-apples 8-circuit MQT Bench entanglement suite](img/external_vs_internal_mqtbench_suite.svg)
+
+| Cutter | Runs on HDH | Aux Comm Qubits | 8-Circuit Mean E-bits | Heterogeneous Feasibility | Mean Runtime |
+|---|---|---|---|---|---|
+| **HDH `kahypar_cutter` + Cat/TP-agg (`hdh_kahypar_agg`)** | **Yes** | `+2c` | **24.25** | **8/8 (ovf=0)** | **7.0 ms** |
+| Quantinuum `pytket-dqc` (Annealing) | No (circuit) | Cat-embedding | 25.38 | 8/8 (ovf=0) | 861 ms |
+| DISQCO `MLFM` (temporal hypergraph) | No (circuit) | Temporal Cat/TP | 25.62 | 8/8 (ovf=0) | 1365 ms |
+| **HDH `compute_cut` + Cat/TP-agg (`hdh_compute_cut_agg`)** | **Yes** | `+2c` | **26.62** | **8/8 (ovf=0)** | **8.8 ms** |
+| AutoComm (`sequential` init) | No (circuit) | `+2c` | 47.50 | 8/8 (ovf=0) | 2.0 ms |
+| **Exact ILP (HiGHS, static qubit)** | **Yes** | `0c` (1-to-1) | **60.75** (static opt.) | **8/8 (ovf=0)** | 1600 ms |
+| **HDH `kahypar_cutter` / Mt-KaHyPar** | **Yes** | `0c` (1-to-1) | **61.25** | **8/8 (ovf=0)** | **4.5 ms** |
+| **KaMinPar / SCOTCH `gmap`** | **Yes** | `0c` (1-to-1) | **61.62–62.50** | **8/8 (ovf=0)** | **1.9–10.0 ms** |
+| **HDH `compute_cut` (greedy)** | **Yes** | `0c` (1-to-1) | **66.75** | **8/8 (ovf=0)** | **5.8 ms** |
+| AutoComm (`PyMetis` init) | No (circuit) | `+2c` | 32.50 | **3/8** (5/8 overflow) | 1.4 ms |
+| MSRG `Q-DICE` (`PyMetis` + routing) | No (circuit) | Routed links | 32.67 | **3/8** (5/8 err) | 34.7 ms |
+| DISQCO `FGP-rOEE` | No (circuit) | Teledata | 50.40 | **5/8** (3/8 err) | 7.3 ms |
+| Qevedo / memQ DQC / `dagP` / `mlDHGP` / KaHIP / FREIGHT | Mixed | — | 13.1–115.0 | **0/8** (uniform/node-bal.) | 1.3–528 ms |
+
+**Key suite-wide takeaways:**
+
+* **Balanced, honest average across diverse workloads:** Across all 8 circuits (Panel C), no single tool dominates every circuit individually — `HDH + Cat/TP-agg` achieves large reductions on ripple-carry adders (`CDKM` `33 → 6`, `VBE` `34 → 4`), ties on `VQE` and `W-state`, and trails `DISQCO MLFM` / `pytket-dqc` on all-to-all controlled-phase workloads (`QFT`, `QPE`, `AE`). Averaged across the full 8-circuit suite, `hdh_kahypar_agg` achieves the lowest mean entanglement cost (**24.25 e-bits**) with **8/8 heterogeneous feasibility** at **7.0 ms** mean runtime (~124× faster than `pytket-dqc` and ~196× faster than `DISQCO MLFM`), while operating natively on `HDH` across all computational models.
+* **Strict apples-to-apples protocol transparency:** Under the identical `+2c` burst-aggregation hardware model, both `hdh_kahypar_agg` (`24.25`) and `hdh_compute_cut_agg` (`26.62`) outperform `AutoComm (PyMetis)` (`32.50`, infeasible on 5/8 heterogeneous workloads) and `AutoComm (sequential)` (`47.50`). Under the zero-ancilla (`0c`, 1-to-1) static regime, `hdh_kahypar` averages `61.25` e-bits (`4.5 ms`) — within 0.8% of the proven `exact_ilp` static optimum (`60.75`, `1600 ms`).
+* **Verified physical equivalence:** `tests/test_external_cutters.py` compiles real MQT Bench circuits (`cdkm_ripple_carry_adder`, `vbe_ripple_carry_adder`, `qft`, `qaoa`) using `aggregate_comm_bursts` into explicit physical distributed Qiskit circuits and verifies exact e-bit counts and exact `Statevector` fidelity `1.000000000000`.
+* **Classical circuit-cutting libraries (separate $\Gamma^2$ metric):** On deep arithmetic workloads such as `cdkm_ripple_carry_adder` ($n=16$, depth 170), all four classical circuit cutters (`PennyLane qcut`, `FiQCI QCut`, `Qdislib`, `Qiskit Addon Cutting`) incur quasiprobability sampling overhead $\Gamma^2 \in [2.81 \times 10^{14}, 3.09 \times 10^{31}]$.
+
+To regenerate the 8-circuit suite figure or run a single-circuit breakdown (including classical circuit cutting $\Gamma^2$):
+
+```bash
+python -m benchmarks.external_vs_internal_comparison --suite
+python -m benchmarks.external_vs_internal_comparison --circuit cdkm_ripple_carry_adder --n-qubits 16 --caps 5,4,4,3
+```
+
+#### Scaling Study: Larger Qubit Counts ($n = 20\text{--}100$) & Capacity Regimes ($k = 4, 6, 8$ QPUs)
+
+To stress-test runtime scaling, solver timeouts, and capacity-regime sensitivity beyond $n = 16$, `benchmarks/mqtbench_scaling_suite.py` evaluates 13 representative internal and external cutters across **6 MQT Bench families** (`cdkm_ripple_carry_adder`, `vbe_ripple_carry_adder`, `wstate`, `vqe_real_amp`, `qaoa`, `qft`) from **$n = 20$ to $n = 100$ qubits** (up to 14,904 gates / 63,684 HDH nodes, 45 s per-cutter timeout, 15 s for `exact_ilp`, peak RSS 630 MB), and across **5 hardware capacity regimes at $n \approx 40$** (`tight_homog_k4`, `tight_hetero_k4`, `loose_hetero_k4` with +25% slack, `tight_hetero_k6`, and `tight_hetero_k8`):
+
+![Scaled MQT Bench comparison across n=20-100 and 5 capacity regimes](img/external_vs_internal_mqtbench_scaling.svg)
+
+![Per-circuit-family entanglement scaling across n=20-100](img/external_vs_internal_mqtbench_scaling_per_family.svg)
+
+| Cutter | $n\approx 20$ e-bits (feas, ms) | $n\approx 40$ e-bits (feas, ms) | $n\approx 75$ e-bits (feas, ms) | $n\approx 100$ e-bits (feas, ms) | $n\approx 40$, $k=8$ tight hetero |
+|---|---|---|---|---|---|
+| **HDH `kahypar_cutter` + agg (`+2c`)** | 46.5 (6/6, 15 ms) | 163.5 (6/6, 78 ms) | 572.3 (6/6, 309 ms) | 995.8 (6/6, 907 ms) | 218.0 (6/6, 115 ms) |
+| **HDH `compute_cut` + agg (`+2c`)** | 42.8 (6/6, 21 ms) | 157.0 (6/6, 119 ms) | 562.0 (6/6, 559 ms) | 1035.8 (6/6, 1281 ms) | **181.3 (6/6, 159 ms)** |
+| **HDH `kahypar_cutter` (`0c`)** | 100.7 (6/6, 7 ms) | 307.0 (6/6, 24 ms) | 797.0 (6/6, 71 ms) | **1294.5 (6/6, 132 ms)** | 400.2 (6/6, 26 ms) |
+| **SCOTCH `gmap` (`0c`)** | 101.2 (6/6, 14 ms) | 312.5 (6/6, 13 ms) | 806.7 (6/6, 16 ms) | 1305.0 (6/6, 17 ms) | 402.5 (6/6, 15 ms) |
+| Exact ILP (`HiGHS`, `0c`) | 101.2 (6/6, 5.6 s) | 334.7 (6/6, 8.8 s) | 1002.8 (6/6, 12.1 s) | 1658.5 (6/6, 11.4 s) | 434.0 (6/6, 10.4 s) |
+| AutoComm (`seq`, `+2c`) | 66.5 (6/6, 3 ms) | 178.2 (6/6, 16 ms) | 479.5 (6/6, 86 ms) | 773.2 (6/6, 224 ms) | 216.2 (6/6, 17 ms) |
+| AutoComm (`PyMetis`, `+2c`) | 45.8 (**4/6**, 2 ms) | 108.8 (**0/6**, 9 ms) | 321.5 (**0/6**, 49 ms) | 557.8 (**1/6**, 123 ms) | 170.8 (**0/6**, 10 ms) |
+| DISQCO `MLFM` | 31.7 (6/6, 2.8 s) | 49.2 (**4/6**, 28.2 s) | 9.0 (**1/6**, 39.4 s) | 9.0 (**1/6**, 43.0 s) | 17.5 (**2/6**, 36.8 s) |
+| DISQCO `FGP-rOEE` | 87.2 (**5/6**, 7.5 s) | 199.0 (6/6, 121 ms) | 411.5 (6/6, 705 ms) | 620.0 (6/6, 1.8 s) | 398.7 (6/6, 183 ms) |
+| Quantinuum `pytket-dqc` | 34.3 (6/6, 0.9 s) | 69.7 (6/6, 1.2 s) | 322.5 (6/6, 2.6 s) | 180.6 (**5/6**, 9.3 s) | 160.7 (6/6, 2.7 s) |
+
+**Key scaling findings ($n = 20 \to 100$):**
+
+* **Structured circuits stay $O(1)$ e-bits in HDH out to $n = 100$:** Across `CDKM adder` (`8 e-bits` at $n=100$), `VBE adder` (`9 e-bits` at $n=100$), `W-state` (`6 e-bits`), and `VQE RealAmplitudes` (`9 e-bits`), HDH + Cat/TP-agg maintains flat $O(1)$ entanglement cost in milliseconds while `pytket-dqc` and `AutoComm (seq)` grow linearly (`44–590 e-bits`).
+* **Clear external solver scaling walls:** Even with a generous 45 s timeout, `DISQCO MLFM` times out on 2/6 tight-capacity workloads at $n = 40$ and 5/6 by $n = 75\text{--}100$ (completing 6/6 only under `+25%` loose slack), `pytket-dqc` hits the 45 s timeout on 100-qubit `QAOA`, `AutoComm (PyMetis)` fails tight heterogeneous capacities on almost every circuit for $n \ge 40$, and `Exact ILP` degrades to `1658.5` mean e-bits at $n = 100$ (`11.4 s`) vs. `HDH KaHyPar (0c)`'s `1294.5` in `132 ms` (**86× faster and 22% fewer e-bits**).
+* **Dense all-to-all workloads highlight the comm-qubit tradeoff:** On 100-qubit dense `QAOA` (14,904 gates) and `QFT`, HDH's strict 2-comm-qubit hold-interval budget saturates, leaving `QAOA` responsible for ~85% of HDH's 6-family arithmetic mean at $n = 100$ — underscoring why per-family scaling plots are essential alongside suite averages.
+* **Multi-QPU capacity regimes ($k = 4, 6, 8$):** `HDH compute_cut + agg (+2c)` achieves `6/6` feasibility across all 5 regimes and beats `AutoComm (seq, +2c)` in every single regime (`181.3` vs `216.2` at $k = 8$), while adding +25% slack (`loose_hetero_k4`) restores `6/6` feasibility for `AutoComm (PyMetis)` and `DISQCO MLFM`.
+
+```bash
+python -m benchmarks.mqtbench_scaling_suite --sizes 20,30,40,50,75,100 --regime-n 40 --timeout 45
+```
 
 ---
 
@@ -567,7 +699,12 @@ The `cut.py` file contains helper utilities for the partitioners (note that some
 
 *We would like to warn users and partitioning strategy developers that we have found partitioners to behave very differently on real quantum workloads (such as circuits) when compared to randomly generated ones. As such, we recommend **not testing partitioners on randomly generated workloads** unless that is specifically your goal.*
 
+This empirical finding is analyzed in detail in:
+
+> Maria Gragera Garces, **On the Distortion of Partitioning Performance by Random Quantum Circuits**, [arXiv:2605.01974](https://arxiv.org/abs/2605.01974) (2026).
+
 **Key considerations:**
 
-* **Circuit structure matters:** Real quantum algorithms often have characteristic patterns (e.g., layered structures, specific qubit interaction patterns) that random circuits lack.
-* **Connectivity patterns:** Random circuits may not reflect the typical connectivity found in QAOA, VQE, quantum simulation, or other structured quantum algorithms.
+* **Distorted costs, scaling, and rankings:** As shown in [arXiv:2605.01974](https://arxiv.org/abs/2605.01974), evaluating hypergraph partitioners on fully random quantum circuits inflates cut/communication costs, alters scaling trends across circuit sizes and QPU counts, and can invert the relative performance rankings of partitioning strategies compared to real quantum algorithms.
+* **Circuit structure matters:** Real quantum algorithms exhibit layered, modular, and locality-rich interaction structures (e.g., QFT, QPE, QAOA, VQE, arithmetic adders) that unstructured random circuits erase.
+* **Prefer real benchmarks or structured generators:** When evaluating or tuning partitioners, benchmark on real algorithm suites (such as [MQT Bench](https://www.cda.cit.tum.de/mqtbench/), used in `benchmarks/mqtbench_sweep.py` and `benchmarks/external_vs_internal_comparison.py`) or structured synthetic circuit generators, which approximate real algorithmic partitioning behavior far more faithfully.

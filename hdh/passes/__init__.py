@@ -7,4 +7,9 @@ from .hybrid_cut import (
     is_hybrid_cut_compatible,
 )
 from .primitives import teledata, telegate
-from .comm_schedule import communication_layers, pack_matching_rounds, communication_metrics
+from .comm_schedule import (
+    aggregate_comm_bursts,
+    communication_layers,
+    communication_metrics,
+    pack_matching_rounds,
+)
