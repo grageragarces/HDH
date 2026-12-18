@@ -207,7 +207,7 @@ edges.
 
 #### Function Signature
 
-```python
+```py
 def metis_telegate(hdh: "HDH", partitions: int, capacities: int) -> Tuple[List[Set[str]], int, bool, str]
 ```
 
@@ -591,7 +591,7 @@ m.add_operation("E", ["b0", "b1"], "b1")
 m.add_operation("E", ["a0", "b0"], "b0")
 m.add_operation("E", ["a1", "b1"], "b1")
 res_mbqc = hybrid_knapsack_cutter(m, k=2, cap=2, max_gamma_sq=100.0)
-print(res_mbqc.summary())  # 2 -> 0 Bell pairs, Gamma^2 = 49.0
+print(res_mbqc.summary())  # Bell pairs: 2 -> 0, Gamma^2 = 49
 
 # HamiltonModel: pre-Trotter m-independent cutting via base_cutter="hamilton"
 proc = HamiltonProc(

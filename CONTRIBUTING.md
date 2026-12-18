@@ -45,6 +45,11 @@ generated from the library's docstrings.
    pytest --cov=hdh --cov-report=term-missing   # optional, to check coverage
    ```
 
+   This also runs every example in the README and the docs, page by page, and
+   checks the numbers they say they print (`print(x)  # 4`). Mark a block as
+   `py` instead of `python` if it can't run on its own, such as a function's
+   signature.
+
 5. Open a pull request describing what changed and why. CI runs the test suite
    on Python 3.10, 3.11, and 3.12.
 
