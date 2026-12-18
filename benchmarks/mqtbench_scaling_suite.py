@@ -402,7 +402,6 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
     ax_eb.set_xlabel(f"Circuit Size (Nominal Qubits, {n_fam} MQT Bench Families, Tight Heterogeneous k=4)")
     ax_eb.set_ylabel("Mean Entanglement Cost (e-bits)")
     ax_eb.set_title(f"A. Entanglement Scaling Across n = {sizes[0]}–{sizes[-1]} ({n_fam}/{n_fam} Feasible Only; Lines Stop on Timeout)")
-    ax_eb.grid(True, linestyle="--", alpha=0.35)
     ax_eb.spines["top"].set_visible(False)
     ax_eb.spines["right"].set_visible(False)
     ax_eb.legend(frameon=False, fontsize=7.5, loc="upper left", ncol=1)
@@ -415,7 +414,6 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
     ax_rt.set_title(f"B. Runtime Scaling Across n = {sizes[0]}–{sizes[-1]} (Timeout Cap = {to_s:.0f} s)")
     ax_rt.axhline(to_s * 1000.0, color="#999999", linestyle="--", linewidth=1.0, alpha=0.7)
     ax_rt.text(sizes[0] + 1, to_s * 1000.0 * 1.15, f"{to_s:.0f} s timeout cap", fontsize=7.5, color="#666666")
-    ax_rt.grid(True, which="both", linestyle="--", alpha=0.3)
     ax_rt.spines["top"].set_visible(False)
     ax_rt.spines["right"].set_visible(False)
 
@@ -497,7 +495,6 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
         f"(Only {n_fam}/{n_fam} Feasible Compilers Shown as Bars)"
     )
     ax_reg.set_ylim(0, max_y * 1.26)
-    ax_reg.grid(axis="y", linestyle="--", alpha=0.35)
     ax_reg.spines["top"].set_visible(False)
     ax_reg.spines["right"].set_visible(False)
     ax_reg.legend(frameon=False, fontsize=7.8, ncol=4, loc="upper left")
@@ -549,7 +546,6 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
             if xs:
                 ax.plot(xs, ys, label=lbl, color=col, marker=mk, linestyle=ls, linewidth=lw, markersize=5.5)
         ax.set_title(fam_titles.get(fam, fam), fontsize=10.2, fontweight="bold")
-        ax.grid(True, linestyle="--", alpha=0.35)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         if f_idx % 3 == 0:

@@ -235,7 +235,6 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
     ax_ebit.set_xlabel("Communication Cost (e-bits / cut quantum hyperedges)")
     ax_ebit.set_title("A. Entanglement-Based Cutters: Internal HDH vs. External")
     ax_ebit.set_xlim(0, max(ebits_vals) * 1.42)
-    ax_ebit.grid(axis="x", linestyle="--", alpha=0.35)
     ax_ebit.spines["top"].set_visible(False)
     ax_ebit.spines["right"].set_visible(False)
 
@@ -334,7 +333,6 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
     ax_pareto.set_xlabel("Runtime (ms, log scale)")
     ax_pareto.set_ylabel("E-bits (feasible only)")
     ax_pareto.set_title("B. E-bits vs. Runtime (Feasible Cutters)")
-    ax_pareto.grid(True, which="both", linestyle="--", alpha=0.3)
     ax_pareto.spines["top"].set_visible(False)
     ax_pareto.spines["right"].set_visible(False)
 
@@ -362,7 +360,6 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
         ax_cut.set_xlabel("Quasiprobability Sampling Overhead $\\Gamma^2$ (log scale)")
         ax_cut.set_title("C. Classical Circuit Cutting (Separate Metric: $\\Gamma^2$)")
         ax_cut.set_xlim(1.0, max(gvals) * 1e11)
-        ax_cut.grid(axis="x", linestyle="--", alpha=0.35)
         ax_cut.spines["top"].set_visible(False)
         ax_cut.spines["right"].set_visible(False)
 
@@ -643,7 +640,6 @@ def plot_suite_comparison(suite_report: Dict, out_dir: Path = OUT_DIR) -> Dict[s
     ax_avg.set_xlabel("Mean Entanglement Cost Across 8 MQT Bench Circuits (e-bits)")
     ax_avg.set_title("A. Suite Average E-bits & Heterogeneous Feasibility (8 Circuits)")
     ax_avg.set_xlim(0, max(vals) * 1.46)
-    ax_avg.grid(axis="x", linestyle="--", alpha=0.35)
     ax_avg.spines["top"].set_visible(False)
     ax_avg.spines["right"].set_visible(False)
 
@@ -713,7 +709,6 @@ def plot_suite_comparison(suite_report: Dict, out_dir: Path = OUT_DIR) -> Dict[s
     ax_pareto.set_xlabel("Mean Runtime per Circuit (ms, log scale)")
     ax_pareto.set_ylabel("Mean E-bits (8/8 feasible)")
     ax_pareto.set_title("B. Mean E-bits vs. Runtime (8/8 Feasible Cutters)")
-    ax_pareto.grid(True, which="both", linestyle="--", alpha=0.3)
     ax_pareto.spines["top"].set_visible(False)
     ax_pareto.spines["right"].set_visible(False)
 
@@ -761,7 +756,6 @@ def plot_suite_comparison(suite_report: Dict, out_dir: Path = OUT_DIR) -> Dict[s
     ax_per.set_xticklabels(circuit_labels, fontsize=7.8)
     ax_per.set_ylabel("Entanglement Cost (e-bits)")
     ax_per.set_title("C. Per-Circuit E-bits Across All 8 MQT Bench Workloads (8/8 Feasible)")
-    ax_per.grid(axis="y", linestyle="--", alpha=0.35)
     ax_per.spines["top"].set_visible(False)
     ax_per.spines["right"].set_visible(False)
     ax_per.legend(frameon=False, fontsize=7.5, ncol=2, loc="upper right")
