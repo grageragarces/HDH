@@ -47,9 +47,9 @@ It provides a unified structure that makes it easier to:
   - Quantum Walks
   - Quantum Cellular Automata (QCA)
   - Symbolic Hamiltonians (`HamiltonModel` & `hdh.hamilton` — certified hybrid distributed compilation, Qiskit/OpenQASM 3 + native MBQC lowering, circuits for cut links, and Adaptive RUS)
-- Partitioning of HDHs across devices of equal or different sizes, and evaluation of the partitions
-- Conversion of partitioned circuits into runnable distributed Qiskit circuits, with noisy simulation of the links between devices
-- Conversion of partitioned Graphix patterns into runnable distributed ones
+- Partitioning of HDHs across devices of equal or different sizes, including phase-gadget fusion, commuting-block hypergraph partitioning with exact König pair sharing (`hdh_commhg_kahypar`, `hdh_compute_cut_koenig`), hybrid Bell-pair + circuit cutting (`hdh.passes.hybrid_cut`), and unified SOTA cutter benchmarking (`hdh.passes.external`)
+- Conversion of partitioned circuits into runnable distributed Qiskit circuits (with optional Bell-pair sharing, hybrid circuit cutting, and noisy simulation of inter-QPU links)
+- Conversion of partitioned Graphix patterns into runnable distributed ones (including hybrid cutting)
 
 ---
 
@@ -70,8 +70,9 @@ pip install 'hdh[braket]'      # Amazon Braket conversion (needs Python >=3.11)
 pip install 'hdh[graphix]'     # Graphix conversion (needs Python >=3.11)
 pip install 'hdh[kahypar]'     # KaHyPar-based partitioning
 pip install 'hdh[metis]'       # METIS-based partitioning (metis_telegate)
-pip install 'hdh[aer]'         # Noisy simulation of distributed circuits
-pip install 'hdh[all]'         # everything above (needs Python >=3.11)
+pip install 'hdh[aer]'            # Noisy simulation of distributed circuits
+pip install 'hdh[external-tier1]' # Optional SOTA hypergraph/DQC/cutting comparison extras
+pip install 'hdh[all]'            # Core framework + partitioner + Aer extras (needs Python >=3.11)
 ```
 
 Tested against Cirq 1.7, PennyLane 0.45, amazon-braket-sdk 1.125, and Graphix 0.4.1 —

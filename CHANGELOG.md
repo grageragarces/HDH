@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
+
+HDH 1.5.0 adds distributed Graphix lowering, Bell-pair sharing, hybrid
+entanglement + circuit cutting, HDH-native phase-gadget fusion and commuting-block
+König MVC partitioning, a 34-cutter external SOTA benchmarking framework, and
+broad cross-framework converter fixes.
 
 ### Added
 
@@ -12,7 +17,8 @@
   `is_hybrid_cut_compatible`) and `hybrid_cut=True` on all four cutters (`compute_cut`,
   `kahypar_cutter`, `kahypar_cutter_nodebalanced`, `metis_telegate`) mix Bell pairs with
   circuit cutting within a sampling budget (`max_gamma_sq`), after checking whether the
-  HDH model supports it (#96, #97).
+  HDH model supports it (#96, #97), accompanied by a reproducible noisy-link benchmark
+  across `Circuit`, `MBQC`, and `HamiltonModel` (#121).
 - `hdh.converters.to_hybrid_distributed_qiskit` and
   `hdh.converters.to_hybrid_distributed_graphix` turn hybrid-cut circuit and Graphix
   MBQC HDHs into runnable distributed circuits and measurement patterns (#112). Kept
@@ -22,10 +28,24 @@
   automatic joint multi-gate LOCC batching (`joint_cutting=True`), F2-rank seam
   compression, `O(r)` analytic Monte Carlo sampling, exact enumeration, and
   `expectation_value` estimators (#117).
-- `to_distributed_qiskit(..., share_pairs=True)` lets gates share entangled pairs (#99). If
+- `to_distributed_qiskit(..., share_pairs=True)` lets gates share entangled pairs (#99, #122). If
   a qubit controls several gates on the same other device, one pair is enough for all of
   them, until the qubit changes. A 16-qubit QFT over two devices takes 8 pairs instead of
   64, but needs more communication qubits. It is off by default.
+- `hdh.passes.external` provides a unified comparison harness (34 internal, HDH-native
+  hypergraph/DAG/ILP, external DQC compiler, and classical circuit-cutting backends, plus
+  Tier 1 optional extras `hdh[external-tier1]` and isolated Tier 2 benchmark scripts under
+  `benchmarks/external/`), along with an 8-circuit MQT Bench suite, a scaled
+  `n = 20–100` & 5-capacity-regime benchmark suite, and an end-to-end benchmarking &
+  noisy-interconnect tutorial in `docs/external_cutters.md` (#116, #125, #129).
+- Model-agnostic communication compression passes in `hdh.passes.comm_schedule`:
+  `aggregate_comm_bursts` (bounded `+2c` Cat-comm / TP-comm bursts),
+  `extract_fused_hdh_ops` (`CX — Z_1Q+ — CX` phase-gadget fusion),
+  `extract_commuting_hypergraph` (multi-pin commuting-block hypergraph), and
+  `aggregate_koenig_pairs` (exact König bipartite MVC pair sharing), exposed as
+  `hdh_commhg_kahypar` and `hdh_compute_cut_koenig` (#116, #128).
+- Automated documentation example testing (`tests/test_docs_examples.py`) runs the
+  Python code blocks in `README.md` and `docs/*.md` in CI (#127).
 - `from_cirq` supports gates that depend on a measurement, such as
   `cirq.X(q).with_classical_controls("m")` (#110).
 - `to_pennylane` converts all of Qiskit's standard gates (#111), and `to_qiskit` converts
