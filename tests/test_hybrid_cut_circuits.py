@@ -347,6 +347,26 @@ def test_wire_cut_next_to_a_gate_uses_no_bell_pairs(moves_at):
     assert entangled.distributed_circuits[0].edge_roles[cut] == "teledata"
 
 
+@pytest.mark.parametrize("budget", [1.0, 4.0])
+def test_links_that_are_kept_use_the_planned_bell_pairs(budget):
+    """RXX, RYY and ECR links took two pairs each, where the plan counted one (#123)."""
+    qc = QuantumCircuit(4)
+    for q in range(4):
+        qc.ry(0.5 + 0.2 * q, q)
+    qc.rxx(0.3, 0, 2)
+    qc.ecr(1, 3)
+    qc.ryy(0.2, 1, 2)
+    hdh = from_qiskit(qc)
+    devices = [{n for n in hdh.nodes if hdh.wire_of[n] in wires}
+               for wires in (("q0", "q1"), ("q2", "q3"))]
+    hyb = apply_hybrid_cut(hdh, devices, max_gamma_sq=budget)
+    emitted = to_hybrid_distributed_qiskit(hyb, basis="ZZZZ", exact=True)
+    assert emitted.bell_pairs == hyb.remaining_ebits
+    assert hyb.remaining_ebits == 3 if budget == 1.0 else 0 < hyb.remaining_ebits < 3
+    assert _exact_qpd_expectation_density_matrix(emitted, "ZZZZ") == pytest.approx(
+        _monolithic_expectation(qc, "ZZZZ"), abs=1e-12)
+
+
 # ---------------------------------------------------------------------------
 # 3. Real Qiskit Aer Monte Carlo Sampling & Noisy-Link Advantage
 # ---------------------------------------------------------------------------

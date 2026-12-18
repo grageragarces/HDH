@@ -38,20 +38,42 @@ def _teleport(qc: QuantumCircuit, source, bell_source, bell_target, bits) -> Non
         qc.z(bell_target)
 
 
-def _cat_entangle(qc: QuantumCircuit, control, bell_control, bell_target, bit) -> None:
-    """Make `bell_target` a copy of `control` in the computational basis."""
+# Gates that turn each basis into the computational one, Z, and back.
+_TO_Z = {"Z": (), "X": ("h",), "Y": ("sdg", "h")}
+_FROM_Z = {"Z": (), "X": ("h",), "Y": ("h", "s")}
+
+
+def _apply_each(qc: QuantumCircuit, gates, qubit) -> None:
+    for gate in gates:
+        getattr(qc, gate)(qubit)
+
+
+def _cat_entangle(
+    qc: QuantumCircuit, control, bell_control, bell_target, bit, basis: str = "Z"
+) -> None:
+    """Make `bell_target` a copy of `control` in `basis`.
+
+    The copy can stand in for `control` in any gate that is diagonal on it in
+    that basis: a control for ``"Z"``, or e.g. a qubit of RXX for ``"X"``.
+    """
+    _apply_each(qc, _TO_Z[basis], control)
     qc.cx(control, bell_control)
     qc.measure(bell_control, bit)
     with qc.if_test((bit, 1)):
         qc.x(bell_target)
+    for qubit in (control, bell_target):
+        _apply_each(qc, _FROM_Z[basis], qubit)
 
 
-def _cat_disentangle(qc: QuantumCircuit, control, bell_target, bit) -> None:
+def _cat_disentangle(qc: QuantumCircuit, control, bell_target, bit, basis: str = "Z") -> None:
     """Undo `_cat_entangle`, leaving `control` as if it had acted directly."""
+    for qubit in (control, bell_target):
+        _apply_each(qc, _TO_Z[basis], qubit)
     qc.h(bell_target)
     qc.measure(bell_target, bit)
     with qc.if_test((bit, 1)):
         qc.z(control)
+    _apply_each(qc, _FROM_Z[basis], control)
 
 
 def teledata() -> QuantumCircuit:
