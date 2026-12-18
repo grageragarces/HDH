@@ -10,8 +10,14 @@ import time
 from typing import Tuple
 
 from hdh.hdh import HDH
-from hdh.passes.comm_schedule import aggregate_comm_bursts, communication_metrics
+from hdh.passes.comm_schedule import (
+    aggregate_comm_bursts,
+    aggregate_koenig_pairs,
+    communication_metrics,
+    extract_commuting_hypergraph,
+)
 from hdh.passes.cut import (
+    _DEFAULT_KAHYPAR_CONFIG,
     compute_cut,
     kahypar_cutter,
     kahypar_cutter_nodebalanced,
@@ -330,6 +336,168 @@ def run_hdh_metis_telegate(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
     )
 
 
+def run_hdh_compute_cut_koenig(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    """HDH ``compute_cut`` paired with phase-gadget fusion and exact König MVC pair sharing."""
+    caps = spec.normalised_caps()
+    t0 = time.perf_counter()
+    partitions, raw_cost = compute_cut(hdh, spec.k, caps, dist=spec.dist)
+    agg = aggregate_koenig_pairs(hdh, partitions, quantum_only=True)
+    elapsed = time.perf_counter() - t0
+
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+    agg_ebits = float(agg["aggregated_ebits"])
+
+    return ComparisonResult(
+        backend="hdh_compute_cut_koenig",
+        display_name="HDH compute_cut + König",
+        version=_hdh_version(),
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=False,
+        feasible=ok,
+        ebits=agg_ebits,
+        primitive_breakdown={
+            "shared_cat_copies": float(agg["shared_copies"]),
+            "teledata_cuts": float(agg["teledata_cuts"]),
+            "non_shareable_cuts": float(agg["non_shareable_cuts"]),
+            "hdh_classical_cut": c_cost,
+        },
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=True,
+        topology_aware=spec.dist is not None,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=[
+            "Applies HDH phase-gadget fusion (CX-Z-CX -> RZZ) and exact König bipartite MVC "
+            "Cat-copy sharing on top of compute_cut (matching pytket-dqc/DISQCO Cat-embedding model)."
+        ],
+        metadata={
+            "raw_cut_cost": float(raw_cost),
+            "raw_ebits": int(agg["raw_ebits"]),
+            "ebits_saved": int(agg["ebits_saved"]),
+            "fused_phase_gadgets": int(agg["fused_phase_gadgets"]),
+            "aux_comm_qubits_per_qpu": 0,
+        },
+    )
+
+
+def run_hdh_commhg_kahypar(hdh: HDH, spec: HardwareSpec) -> ComparisonResult:
+    """HDH Commuting-Block Hypergraph (KaHyPar km1) + exact König MVC pair sharing."""
+    import kahypar  # type: ignore
+
+    caps = spec.normalised_caps()
+    k = spec.k
+    t0 = time.perf_counter()
+    wires, edges, weights = extract_commuting_hypergraph(hdh, quantum_only=True)
+    n = len(wires)
+
+    if n == 0 or k == 1 or not edges:
+        wire_to_block = {}
+        idx = 0
+        for p, c in enumerate(caps):
+            for _ in range(c):
+                if idx < n:
+                    wire_to_block[wires[idx]] = p
+                    idx += 1
+    else:
+        # Use the fewest largest-capacity QPUs needed to hold all n qubits so
+        # loose capacity budgets do not force unnecessary inter-QPU splits.
+        order = sorted(range(k), key=lambda p: caps[p], reverse=True)
+        active = []
+        acc = 0
+        for p in order:
+            active.append(p)
+            acc += caps[p]
+            if acc >= n:
+                break
+        k_eff = len(active)
+        if k_eff == 1:
+            wire_to_block = {w: active[0] for w in wires}
+        else:
+            active_caps = [caps[p] for p in active]
+            e_indices = [0]
+            e_list = []
+            for pins in edges:
+                e_list.extend(pins)
+                e_indices.append(len(e_list))
+            hg = kahypar.Hypergraph(
+                n, len(edges), e_indices, e_list, k_eff, weights, [1] * n
+            )
+            ctx = kahypar.Context()
+            ctx.loadINIconfiguration(str(_DEFAULT_KAHYPAR_CONFIG))
+            ctx.setK(k_eff)
+            if len(set(active_caps)) > 1 or sum(active_caps) > n:
+                ctx.setCustomTargetBlockWeights(active_caps)
+                ctx.setEpsilon(0.0)
+            else:
+                target = n / float(k_eff)
+                ctx.setEpsilon(max(0.0, (active_caps[0] / target) - 1.0))
+            if hasattr(ctx, "setSeed"):
+                ctx.setSeed(int(spec.seed))
+            ctx.suppressOutput(True)
+            kahypar.partition(hg, ctx)
+            wire_to_block = {wires[i]: active[int(hg.blockID(i))] for i in range(n)}
+
+    partitions = qubit_assignment_to_hdh_partitions(hdh, wire_to_block, k)
+    agg = aggregate_koenig_pairs(hdh, partitions, quantum_only=True)
+    elapsed = time.perf_counter() - t0
+
+    q_cost, c_cost, rounds = score_hdh_partitions(hdh, partitions)
+    used, overflow, ok = audit_partition_capacity(hdh, partitions, caps)
+    agg_ebits = float(agg["aggregated_ebits"])
+
+    try:
+        ver = importlib.metadata.version("kahypar")
+    except Exception:
+        ver = "installed"
+
+    caveats = [
+        "Partitions HDH's multi-pin commuting-block hypergraph (km1 objective = Cat-entangler e-bits) "
+        "with KaHyPar and resolves remote pair sharing via exact König bipartite MVC."
+    ]
+    if spec.dist is not None:
+        caveats.append("hdh_commhg_kahypar does not use network distance matrix `dist`.")
+
+    return ComparisonResult(
+        backend="hdh_commhg_kahypar",
+        display_name="HDH CommHG-KaHyPar + König",
+        version=ver,
+        category=CutterCategory.HDH_NATIVE.value,
+        ran_on_hdh=True,
+        isolated_env=False,
+        feasible=ok,
+        ebits=agg_ebits,
+        primitive_breakdown={
+            "shared_cat_copies": float(agg["shared_copies"]),
+            "teledata_cuts": float(agg["teledata_cuts"]),
+            "non_shareable_cuts": float(agg["non_shareable_cuts"]),
+            "hdh_classical_cut": c_cost,
+        },
+        capacities_enforced=ok,
+        max_qpu_qubits_used=used,
+        capacity_overflow=overflow,
+        heterogeneous_caps_supported=True,
+        topology_aware=False,
+        matching_rounds=rounds,
+        hdh_projected_quantum_cost=q_cost,
+        hdh_projected_classical_cost=c_cost,
+        runtime_s=elapsed,
+        caveats=caveats,
+        metadata={
+            "n_comm_hyperedges": len(edges),
+            "raw_ebits": int(agg["raw_ebits"]),
+            "ebits_saved": int(agg["ebits_saved"]),
+            "fused_phase_gadgets": int(agg["fused_phase_gadgets"]),
+            "aux_comm_qubits_per_qpu": 0,
+        },
+    )
+
+
 def register_internal_cutters() -> None:
     register_cutter(
         CutterSpec(
@@ -401,5 +569,29 @@ def register_internal_cutters() -> None:
             description="HDH qubit interaction graph METIS/KL partitioner.",
             runner=run_hdh_metis_telegate,
             availability=_avail_always,
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="hdh_compute_cut_koenig",
+            display_name="HDH compute_cut + König",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=False,
+            description="HDH pure-Python compute_cut + causal phase-gadget fusion + exact König bipartite MVC pair sharing.",
+            runner=run_hdh_compute_cut_koenig,
+            availability=_avail_always,
+        )
+    )
+    register_cutter(
+        CutterSpec(
+            name="hdh_commhg_kahypar",
+            display_name="HDH CommHG-KaHyPar + König",
+            category=CutterCategory.HDH_NATIVE.value,
+            ran_on_hdh=True,
+            isolated_env=False,
+            description="HDH multi-pin commuting-block hypergraph partitioned with KaHyPar (km1) + exact König bipartite MVC pair sharing.",
+            runner=run_hdh_commhg_kahypar,
+            availability=_avail_kahypar,
         )
     )

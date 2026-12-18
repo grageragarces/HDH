@@ -713,3 +713,421 @@ def aggregate_comm_bursts(
         "peak_comm_qubits_per_qpu": peak_comm,
         "bursts": selected_bursts,
     }
+
+
+# ---------------------------------------------------------------------------
+# HDH Phase-Gadget Fusion, Commuting-Block Hypergraph & Exact König MVC
+# ---------------------------------------------------------------------------
+
+
+def extract_fused_hdh_ops(
+    hdh,
+    *,
+    quantum_only: bool = True,
+) -> List[Dict[str, object]]:
+    """Extract causally ordered quantum operations from any ``HDH`` and fuse
+    ``CX(u, v) — Z_1Q(v) — CX(u, v)`` phase gadgets into symmetric ``rzz`` ops.
+
+    Because ``CX(u, v) (I ⊗ D_v) CX(u, v)`` is strictly diagonal in ``Z ⊗ Z``
+    for any Z-diagonal single-qubit sequence ``D_v`` (``rz``, ``z``, ``s``, ``t``,
+    etc.), fusing it preserves exact unitary equivalence while exposing
+    two-sided Z-commutativity to both hypergraph partitioning and König pair
+    sharing. Works across all HDH models (Circuit, MBQC, QW, QCA, Hamilton).
+    """
+    if not hasattr(hdh, "hyperedges"):
+        return []
+
+    wire_of = getattr(hdh, "wire_of", {})
+    hyperedge_types = getattr(hdh, "hyperedge_types", {})
+    time_map = getattr(hdh, "time_map", {})
+    gate_name_map = getattr(hdh, "gate_name", {})
+    edge_args_map = getattr(hdh, "edge_args", {})
+
+    sorted_edges = sorted(
+        hdh.hyperedges,
+        key=lambda e: (
+            max((time_map.get(nd, 0) for nd in e), default=0),
+            min((time_map.get(nd, 0) for nd in e), default=0),
+            tuple(sorted(e)),
+        ),
+    )
+
+    ops: List[Dict[str, object]] = []
+    for eid, edge in enumerate(sorted_edges):
+        if quantum_only and hyperedge_types.get(edge, "q") != "q":
+            continue
+        raw_g = gate_name_map.get(edge) or ""
+        g_lower = str(raw_g).lower()
+        if g_lower.endswith("_stage1") or g_lower.endswith("_stage3"):
+            continue
+        base_g = g_lower.split("_stage")[0]
+        t_edge = max((time_map.get(nd, 0) for nd in edge), default=0)
+        ws = sorted({wire_of[nd] for nd in edge if nd in wire_of})
+        if not ws:
+            continue
+        if len(ws) == 1:
+            ops.append(
+                {
+                    "edge_id": eid,
+                    "edge": edge,
+                    "time": t_edge,
+                    "gate": base_g,
+                    "wires": (ws[0],),
+                }
+            )
+        elif len(ws) == 2:
+            ctrl, tgt = ws[0], ws[1]
+            e_args = edge_args_map.get(edge)
+            if base_g in _CX_2Q_GATES and isinstance(e_args, tuple) and len(e_args) >= 1:
+                q_args = e_args[0]
+                if isinstance(q_args, (list, tuple)) and len(q_args) >= 2:
+                    c_i = q_args[0][0] if isinstance(q_args[0], (list, tuple)) else q_args[0]
+                    t_i = q_args[1][0] if isinstance(q_args[1], (list, tuple)) else q_args[1]
+                    c_w, t_w = f"q{c_i}", f"q{t_i}"
+                    if {c_w, t_w} == set(ws):
+                        ctrl, tgt = c_w, t_w
+            ops.append(
+                {
+                    "edge_id": eid,
+                    "edge": edge,
+                    "time": t_edge,
+                    "gate": base_g,
+                    "wires": (ctrl, tgt),
+                }
+            )
+        else:
+            ops.append(
+                {
+                    "edge_id": eid,
+                    "edge": edge,
+                    "time": t_edge,
+                    "gate": base_g,
+                    "wires": tuple(ws),
+                }
+            )
+
+    # Fuse adjacent CX(u, v) — Z_1Q(v)+ — CX(u, v) into symmetric 'rzz' gadgets
+    # whenever `u` has only Z-commuting operations between the two CXs.
+    wire_ops: Dict[str, List[int]] = defaultdict(list)
+    for idx, op in enumerate(ops):
+        for w in op["wires"]:
+            wire_ops[str(w)].append(idx)
+    pos_in_w = {(idx, w): p for w, lst in wire_ops.items() for p, idx in enumerate(lst)}
+
+    consumed: Set[int] = set()
+    fused: List[Dict[str, object]] = []
+
+    for idx, op in enumerate(ops):
+        if idx in consumed:
+            continue
+        if op["gate"] in _CX_2Q_GATES and len(op["wires"]) == 2:
+            u, v = str(op["wires"][0]), str(op["wires"][1])
+            v_lst = wire_ops[v]
+            vp = pos_in_w[(idx, v)] + 1
+            mids: List[int] = []
+            match_idx: Optional[int] = None
+            while vp < len(v_lst):
+                nxt = v_lst[vp]
+                if nxt in consumed:
+                    vp += 1
+                    continue
+                nop = ops[nxt]
+                if len(nop["wires"]) == 1 and str(nop["gate"]) in _Z_DIAG_1Q_GATES:
+                    mids.append(nxt)
+                    vp += 1
+                    continue
+                if (
+                    str(nop["gate"]) in _CX_2Q_GATES
+                    and len(nop["wires"]) == 2
+                    and nop["wires"] == (u, v)
+                ):
+                    match_idx = nxt
+                break
+            if match_idx is not None and mids:
+                u_lst = wire_ops[u]
+                up = pos_in_w[(idx, u)] + 1
+                u_ok = True
+                while up < len(u_lst):
+                    unxt = u_lst[up]
+                    if unxt == match_idx:
+                        break
+                    if unxt not in consumed:
+                        uop = ops[unxt]
+                        ug = str(uop["gate"])
+                        uws = uop["wires"]
+                        if len(uws) == 1 and ug in _Z_DIAG_1Q_GATES:
+                            pass
+                        elif len(uws) == 2 and (
+                            ug in _SYM_Z_2Q_GATES
+                            or (ug in _CX_2Q_GATES and str(uws[0]) == u)
+                        ):
+                            pass
+                        else:
+                            u_ok = False
+                            break
+                    up += 1
+                if u_ok:
+                    consumed.add(idx)
+                    consumed.add(match_idx)
+                    for m in mids:
+                        consumed.add(m)
+                    fused.append(
+                        {
+                            "edge_id": op["edge_id"],
+                            "edge": op["edge"],
+                            "time": op["time"],
+                            "gate": "rzz",
+                            "wires": (u, v),
+                            "fused_edges": (op["edge"], ops[match_idx]["edge"]),
+                        }
+                    )
+                    continue
+        fused.append(op)
+
+    return fused
+
+
+def extract_commuting_hypergraph(
+    hdh,
+    *,
+    quantum_only: bool = True,
+) -> Tuple[List[str], List[List[int]], List[int]]:
+    """Build HDH's multi-pin commuting-block hypergraph for Cat-entangler minimization.
+
+    Groups each maximal commuting Z-axis or X-axis fan ``{w} U partners(w)``
+    (after fusing ``CX — Z_1Q — CX`` phase gadgets) into a single multi-pin
+    hyperedge so that the ``km1`` connectivity objective directly models the
+    number of Cat-entangler e-bits needed across QPUs.
+
+    Works across all HDH computation models (Circuit, MBQC, QW, QCA, Hamilton).
+
+    Returns:
+        ``(wires, hyperedges_as_vertex_indices, hyperedge_weights)``.
+    """
+    wire_of = getattr(hdh, "wire_of", {})
+    node_types = getattr(hdh, "node_types", {})
+    wire_set = {
+        wire_of[n]
+        for n in getattr(hdh, "nodes", ())
+        if n in wire_of and (not quantum_only or node_types.get(n, "q") == "q")
+    }
+    wires = sorted(wire_set)
+    w_idx = {w: i for i, w in enumerate(wires)}
+
+    ops = extract_fused_hdh_ops(hdh, quantum_only=quantum_only)
+    z_ver: Dict[str, int] = defaultdict(int)
+    x_ver: Dict[str, int] = defaultdict(int)
+    z_fans: Dict[Tuple[str, int], Set[int]] = defaultdict(set)
+    x_fans: Dict[Tuple[str, int], Set[int]] = defaultdict(set)
+    extra_edges: List[Tuple[int, ...]] = []
+
+    for op in ops:
+        ws = [str(w) for w in op["wires"] if str(w) in w_idx]
+        g = str(op["gate"])
+        if len(ws) == 1:
+            w = ws[0]
+            if g not in _Z_DIAG_1Q_GATES:
+                z_ver[w] += 1
+            if g not in _X_DIAG_1Q_GATES:
+                x_ver[w] += 1
+        elif len(ws) == 2:
+            u, v = ws
+            if g in _SYM_Z_2Q_GATES:
+                z_fans[(u, z_ver[u])].update((w_idx[u], w_idx[v]))
+                z_fans[(v, z_ver[v])].update((w_idx[u], w_idx[v]))
+                x_ver[u] += 1
+                x_ver[v] += 1
+            elif g in _CX_2Q_GATES:
+                z_fans[(u, z_ver[u])].update((w_idx[u], w_idx[v]))
+                x_fans[(v, x_ver[v])].update((w_idx[u], w_idx[v]))
+                x_ver[u] += 1
+                z_ver[v] += 1
+            else:
+                z_ver[u] += 1
+                z_ver[v] += 1
+                x_ver[u] += 1
+                x_ver[v] += 1
+                extra_edges.append(tuple(sorted((w_idx[u], w_idx[v]))))
+        elif len(ws) >= 3:
+            for w in ws:
+                z_ver[w] += 1
+                x_ver[w] += 1
+            extra_edges.append(tuple(sorted({w_idx[w] for w in ws})))
+
+    edge_w: Dict[Tuple[int, ...], int] = defaultdict(int)
+    for fan in list(z_fans.values()) + list(x_fans.values()):
+        if len(fan) >= 2:
+            edge_w[tuple(sorted(fan))] += 1
+    for ext in extra_edges:
+        if len(ext) >= 2:
+            edge_w[ext] += 1
+
+    edges: List[List[int]] = []
+    weights: List[int] = []
+    for key in sorted(edge_w.keys()):
+        edges.append(list(key))
+        weights.append(int(edge_w[key]))
+    return wires, edges, weights
+
+
+def aggregate_koenig_pairs(
+    hdh,
+    partitions: Sequence[Set[str]],
+    *,
+    quantum_only: bool = True,
+) -> Dict[str, object]:
+    """Compute exact optimal Cat-entangler pair sharing via König's bipartite MVC.
+
+    Combines HDH phase-gadget fusion (``CX — Z_1Q — CX`` → symmetric ``rzz``)
+    with ``hdh.converters._pair_sharing.choose_options`` (exact minimum vertex
+    cover over every pair of QPUs) to select the minimum set of shared Bell-pair
+    Cat-copies covering all remote gates. Single-wire teledata cuts and
+    multi-qubit (``>= 3``) non-decomposed cuts are preserved at 1 e-bit each.
+
+    Works across all HDH computation models (Circuit, MBQC, QW, QCA, Hamilton).
+    """
+    from hdh.converters._pair_sharing import Copy, Option, choose_options
+
+    k = len(partitions)
+    if k == 0 or not hasattr(hdh, "hyperedges"):
+        return {
+            "raw_ebits": 0,
+            "aggregated_ebits": 0,
+            "ebits_saved": 0,
+            "shared_copies": 0,
+            "teledata_cuts": 0,
+            "non_shareable_cuts": 0,
+            "fused_phase_gadgets": 0,
+        }
+
+    item_to_part: Dict[str, int] = {
+        item: idx for idx, part in enumerate(partitions) for item in part
+    }
+    wire_of = getattr(hdh, "wire_of", {})
+    hyperedge_types = getattr(hdh, "hyperedge_types", {})
+
+    def _part_of(node: str) -> Optional[int]:
+        if node in item_to_part:
+            return item_to_part[node]
+        w = wire_of.get(node)
+        if w is not None and w in item_to_part:
+            return item_to_part[w]
+        return None
+
+    # Count baseline 1-to-1 cut quantum hyperedges (matching hdh.passes.cut.cost)
+    # and identify single-wire teledata cuts.
+    raw_ebits = 0
+    teledata_cuts = 0
+    for edge in hdh.hyperedges:
+        if quantum_only and hyperedge_types.get(edge, "q") != "q":
+            continue
+        touched = {_part_of(n) for n in edge if _part_of(n) is not None}
+        if len(touched) >= 2:
+            raw_ebits += 1
+            ws = {wire_of[n] for n in edge if n in wire_of}
+            if len(ws) == 1:
+                teledata_cuts += 1
+
+    # Helper: partition of wire `w` at edge `edge` (supports both static and dynamic partitions).
+    def _wire_part_at(edge, w: str) -> Optional[int]:
+        for n in edge:
+            if wire_of.get(n) == w:
+                p = _part_of(n)
+                if p is not None:
+                    return p
+        return item_to_part.get(w)
+
+    ops = extract_fused_hdh_ops(hdh, quantum_only=quantum_only)
+    all_wires = sorted({str(w) for op in ops for w in op["wires"]})
+    wire_to_id = {w: i for i, w in enumerate(all_wires)}
+
+    z_ver: Dict[str, int] = defaultdict(int)
+    x_ver: Dict[str, int] = defaultdict(int)
+    last_part: Dict[str, int] = {}
+    remote_options: List[Tuple[Option, ...]] = []
+    non_shareable_cuts = 0
+    fused_gadgets = 0
+
+    for op in ops:
+        edge = op["edge"]
+        ws = [str(w) for w in op["wires"]]
+        g = str(op["gate"])
+
+        # If a wire migrated across QPUs (teledata), increment its version to end old copies.
+        for w in ws:
+            pw = _wire_part_at(edge, w)
+            if pw is not None:
+                if w in last_part and last_part[w] != pw:
+                    z_ver[w] += 1
+                    x_ver[w] += 1
+                last_part[w] = pw
+
+        if len(ws) == 1:
+            w = ws[0]
+            if g not in _Z_DIAG_1Q_GATES:
+                z_ver[w] += 1
+            if g not in _X_DIAG_1Q_GATES:
+                x_ver[w] += 1
+        elif len(ws) == 2:
+            u, v = ws
+            pu = _wire_part_at(edge, u)
+            pv = _wire_part_at(edge, v)
+            if pu is None or pv is None:
+                continue
+            if op.get("fused_edges") is not None:
+                fused_gadgets += 1
+            if g in _SYM_Z_2Q_GATES:
+                if pu != pv:
+                    cu = Copy(wire_to_id[u], "Z", z_ver[u], pu, pv)
+                    cv = Copy(wire_to_id[v], "Z", z_ver[v], pv, pu)
+                    remote_options.append(
+                        (
+                            Option(device=pv, moves=0, copies=frozenset([cu])),
+                            Option(device=pu, moves=0, copies=frozenset([cv])),
+                        )
+                    )
+                x_ver[u] += 1
+                x_ver[v] += 1
+            elif g in _CX_2Q_GATES:
+                if pu != pv:
+                    cu = Copy(wire_to_id[u], "Z", z_ver[u], pu, pv)
+                    cv = Copy(wire_to_id[v], "X", x_ver[v], pv, pu)
+                    remote_options.append(
+                        (
+                            Option(device=pv, moves=0, copies=frozenset([cu])),
+                            Option(device=pu, moves=0, copies=frozenset([cv])),
+                        )
+                    )
+                x_ver[u] += 1
+                z_ver[v] += 1
+            else:
+                z_ver[u] += 1
+                z_ver[v] += 1
+                x_ver[u] += 1
+                x_ver[v] += 1
+                if pu != pv:
+                    non_shareable_cuts += 1
+        else:
+            touched = {_wire_part_at(edge, w) for w in ws}
+            touched.discard(None)
+            for w in ws:
+                z_ver[w] += 1
+                x_ver[w] += 1
+            if len(touched) >= 2:
+                non_shareable_cuts += 1
+
+    used_copies: Set[Copy] = set()
+    if remote_options:
+        for opt in choose_options(remote_options):
+            used_copies |= opt.copies
+
+    agg_ebits = len(used_copies) + teledata_cuts + non_shareable_cuts
+    return {
+        "raw_ebits": int(raw_ebits),
+        "aggregated_ebits": int(agg_ebits),
+        "ebits_saved": int(max(0, raw_ebits - agg_ebits)),
+        "shared_copies": int(len(used_copies)),
+        "teledata_cuts": int(teledata_cuts),
+        "non_shareable_cuts": int(non_shareable_cuts),
+        "fused_phase_gadgets": int(fused_gadgets),
+    }

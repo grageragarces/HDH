@@ -242,9 +242,13 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
     hdh_feasible = [float(r["ebits"]) for r in ent_rows if r["backend"] == "hdh_compute_cut" and r["feasible"]]
     if hdh_feasible:
         ax_ebit.axvline(hdh_feasible[0], color="#0072B2", linestyle=":", linewidth=1.2, alpha=0.8)
-    hdh_agg_feasible = [float(r["ebits"]) for r in ent_rows if r["backend"] == "hdh_compute_cut_agg" and r["feasible"]]
+    hdh_agg_feasible = [
+        float(r["ebits"])
+        for r in ent_rows
+        if r["backend"] in ("hdh_commhg_kahypar", "hdh_compute_cut_agg") and r["feasible"]
+    ]
     if hdh_agg_feasible:
-        ax_ebit.axvline(hdh_agg_feasible[0], color="#0072B2", linestyle="--", linewidth=1.0, alpha=0.65)
+        ax_ebit.axvline(min(hdh_agg_feasible), color="#003F88", linestyle="--", linewidth=1.1, alpha=0.75)
 
     # --- Panel B: Runtime vs E-bits Pareto (Feasible Cutters Only) ---
     feas_ent = [r for r in ent_rows if r["feasible"]]
@@ -272,6 +276,8 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
 
     # Clean, non-overlapping callouts with leader lines for dense clusters
     short_names = {
+        "hdh_commhg_kahypar": "HDH CommHG-KaHyPar + König",
+        "hdh_compute_cut_koenig": "HDH compute_cut + König",
         "hdh_compute_cut": "HDH compute_cut",
         "hdh_compute_cut_agg": "HDH compute_cut + agg (+2c)",
         "hdh_kahypar": "HDH KaHyPar",
@@ -294,13 +300,15 @@ def plot_comparison(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]:
     }
     # Deterministic per-backend label offsets (dx, dy, ha) to prevent collisions
     custom_offsets = {
+        "hdh_commhg_kahypar": (16, 13, "left"),
+        "hdh_compute_cut_koenig": (16, 3, "left"),
         "pymetis": (0, 12, "center"),
         "kaminpar": (-8, 16, "right"),
         "mtkahypar": (-14, -6, "right"),
         "hdh_kahypar": (10, 34, "left"),
         "hdh_compute_cut": (14, 18, "left"),
-        "hdh_compute_cut_agg": (14, 10, "left"),
-        "hdh_kahypar_agg": (14, -8, "left"),
+        "hdh_compute_cut_agg": (16, -6, "left"),
+        "hdh_kahypar_agg": (16, -16, "left"),
         "disqco_fgp_roee": (12, -16, "left"),
         "autocomm_pymetis": (10, -8, "left"),
         "autocomm_sequential": (8, -4, "left"),
@@ -643,9 +651,13 @@ def plot_suite_comparison(suite_report: Dict, out_dir: Path = OUT_DIR) -> Dict[s
     ax_avg.spines["top"].set_visible(False)
     ax_avg.spines["right"].set_visible(False)
 
-    hdh_best = [float(r["mean_ebits_all"]) for r in rows if r["backend"] == "hdh_kahypar_agg" and r["all_feasible"]]
+    hdh_best = [
+        float(r["mean_ebits_all"])
+        for r in rows
+        if r["backend"] in ("hdh_commhg_kahypar", "hdh_kahypar_agg") and r["all_feasible"]
+    ]
     if hdh_best:
-        ax_avg.axvline(hdh_best[0], color="#0072B2", linestyle="--", linewidth=1.1, alpha=0.75)
+        ax_avg.axvline(min(hdh_best), color="#003F88", linestyle="--", linewidth=1.1, alpha=0.75)
 
     # --- Panel B: Mean Runtime vs. Mean E-bits Pareto (8/8 Feasible Only) ---
     feas_rows = [r for r in rows if r["all_feasible"]]
@@ -664,6 +676,8 @@ def plot_suite_comparison(suite_report: Dict, out_dir: Path = OUT_DIR) -> Dict[s
         ax_pareto.set_ylim(min(eb_all) - eb_span * 0.24, max(eb_all) + eb_span * 0.18)
 
     suite_short = {
+        "hdh_commhg_kahypar": "HDH CommHG-KaHyPar + König",
+        "hdh_compute_cut_koenig": "HDH compute_cut + König",
         "hdh_kahypar_agg": "HDH KaHyPar + agg (+2c)",
         "hdh_compute_cut_agg": "HDH compute_cut + agg (+2c)",
         "hdh_kahypar": "HDH KaHyPar (0c)",
@@ -677,8 +691,10 @@ def plot_suite_comparison(suite_report: Dict, out_dir: Path = OUT_DIR) -> Dict[s
         "exact_ilp": "Exact ILP",
     }
     suite_offsets = {
-        "hdh_kahypar_agg": (10, -14, "left"),
-        "hdh_compute_cut_agg": (10, 22, "left"),
+        "hdh_commhg_kahypar": (12, -14, "left"),
+        "hdh_compute_cut_koenig": (14, -3, "left"),
+        "hdh_kahypar_agg": (14, 6, "left"),
+        "hdh_compute_cut_agg": (12, 20, "left"),
         "hdh_kahypar": (0, 16, "center"),
         "hdh_compute_cut": (10, 14, "left"),
         "autocomm_sequential": (10, 4, "left"),
@@ -732,11 +748,12 @@ def plot_suite_comparison(suite_report: Dict, out_dir: Path = OUT_DIR) -> Dict[s
         for c in circuit_meta
     ]
     headline = [
-        ("hdh_kahypar_agg", "HDH KaHyPar+agg (+2c)", "#0072B2"),
-        ("hdh_compute_cut_agg", "HDH compute_cut+agg (+2c)", "#56B4E9"),
+        ("hdh_commhg_kahypar", "HDH CommHG-KaHyPar + König", "#003F88"),
+        ("hdh_compute_cut_koenig", "HDH compute_cut + König", "#009E73"),
+        ("hdh_kahypar_agg", "HDH KaHyPar+agg (+2c)", "#56B4E9"),
         ("autocomm_sequential", "AutoComm (seq, +2c)", "#E69F00"),
         ("disqco_mlfm", "DISQCO MLFM", "#D55E00"),
-        ("pytket_dqc_annealing", "pytket-dqc", "#009E73"),
+        ("pytket_dqc_annealing", "pytket-dqc", "#CC79A7"),
     ]
     row_by_b = {r["backend"]: r for r in rows}
     present = [(b, lbl, col) for b, lbl, col in headline if b in row_by_b]

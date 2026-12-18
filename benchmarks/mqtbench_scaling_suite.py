@@ -37,6 +37,8 @@ from benchmarks.external_vs_internal_comparison import OUT_DIR, load_mqtbench_ci
 
 
 SCALING_BACKENDS: List[str] = [
+    "hdh_commhg_kahypar",
+    "hdh_compute_cut_koenig",
     "hdh_kahypar_agg",
     "hdh_compute_cut_agg",
     "hdh_kahypar",
@@ -328,14 +330,14 @@ def save_scaling_outputs(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Pat
 
 
 _CURVE_SPECS = [
-    ("hdh_kahypar_agg", "HDH KaHyPar + agg (+2c)", "#0072B2", "D", "-", 2.2),
-    ("hdh_compute_cut_agg", "HDH compute_cut + agg (+2c)", "#56B4E9", "o", "-", 2.0),
-    ("hdh_kahypar", "HDH KaHyPar (0c)", "#009E73", "s", "--", 1.7),
-    ("scotch_gmap", "SCOTCH gmap (0c)", "#2B8CBE", "^", ":", 1.5),
+    ("hdh_commhg_kahypar", "HDH CommHG-KaHyPar + König", "#003F88", "*", "-", 2.5),
+    ("hdh_compute_cut_koenig", "HDH compute_cut + König", "#009E73", "d", "-", 2.1),
+    ("hdh_kahypar_agg", "HDH KaHyPar + agg (+2c)", "#56B4E9", "D", "-", 1.8),
+    ("hdh_kahypar", "HDH KaHyPar (0c)", "#66C2A5", "s", "--", 1.5),
     ("autocomm_sequential", "AutoComm (seq, +2c)", "#E69F00", "v", "-", 1.8),
     ("disqco_mlfm", "DISQCO MLFM", "#D55E00", "P", "-", 1.9),
     ("pytket_dqc_annealing", "pytket-dqc (Annealing)", "#CC79A7", "X", "-", 1.9),
-    ("exact_ilp", "Exact ILP (HiGHS, 0c)", "#444444", "*", ":", 1.6),
+    ("exact_ilp", "Exact ILP (HiGHS, 0c)", "#444444", "o", ":", 1.5),
 ]
 
 
@@ -426,13 +428,13 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
         "tight_hetero_k8": "Tight Hetero.\n(k=8, 0% slack)",
     }
     bar_backends = [
-        ("hdh_kahypar_agg", "HDH KaHyPar + agg (+2c)", "#0072B2"),
-        ("hdh_compute_cut_agg", "HDH compute_cut + agg (+2c)", "#56B4E9"),
-        ("autocomm_pymetis", "AutoComm (PyMetis, +2c)", "#F0E442"),
+        ("hdh_commhg_kahypar", "HDH CommHG-KaHyPar + König", "#003F88"),
+        ("hdh_compute_cut_koenig", "HDH compute_cut + König", "#009E73"),
+        ("hdh_kahypar_agg", "HDH KaHyPar + agg (+2c)", "#56B4E9"),
         ("autocomm_sequential", "AutoComm (seq, +2c)", "#E69F00"),
         ("disqco_mlfm", "DISQCO MLFM", "#D55E00"),
         ("pytket_dqc_annealing", "pytket-dqc", "#CC79A7"),
-        ("hdh_kahypar", "HDH KaHyPar (0c)", "#009E73"),
+        ("hdh_kahypar", "HDH KaHyPar (0c)", "#66C2A5"),
     ]
     present_bars = [(b, lbl, col) for b, lbl, col in bar_backends if b in report["backends"]]
     n_b = len(present_bars)
@@ -526,7 +528,7 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
     }
     fig2, axes = plt.subplots(2, 3, figsize=(15.4, 8.2), sharex=True)
     axes_flat = list(axes.flat)
-    fam_curves = [c for c in _CURVE_SPECS if c[0] in {"hdh_kahypar_agg", "hdh_compute_cut_agg", "hdh_kahypar", "autocomm_sequential", "disqco_mlfm", "pytket_dqc_annealing"}]
+    fam_curves = [c for c in _CURVE_SPECS if c[0] in {"hdh_commhg_kahypar", "hdh_compute_cut_koenig", "hdh_kahypar_agg", "autocomm_sequential", "disqco_mlfm", "pytket_dqc_annealing"}]
 
     for f_idx, fam in enumerate(report["families"]):
         ax = axes_flat[f_idx]
