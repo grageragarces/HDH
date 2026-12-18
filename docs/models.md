@@ -205,8 +205,8 @@ pattern = circuit.transpile().pattern
 hdh = from_graphix(pattern)
 partitions, _ = compute_cut(hdh, k=2, cap=6)
 cz_gates, outcomes = cost(hdh, partitions)
-print("CZ gates between devices:", cz_gates) # 2
-print("Steps that need an outcome from another device:", outcomes) # 1
+print("CZ gates between devices:", cz_gates) # 2.0
+print("Steps that need an outcome from another device:", outcomes) # 1.0
 
 same_pattern = to_graphix(hdh) # Back to Graphix
 ```

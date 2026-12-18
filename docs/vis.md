@@ -1,7 +1,7 @@
 # Visualising HDHs
 ```plot_hdh``` renders an HDH as a time-vs-index diagram, showing how ```q```uantum and ```c```lassical states evolve across timesteps and how hyperedges connect them.
 
-```python
+```py
 plot_hdh(hdh: HDH, save_path: str | None = "hdh_plot.svg") -> None
 ```
 

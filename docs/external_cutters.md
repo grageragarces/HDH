@@ -162,6 +162,13 @@ print({k: v["available"] for k, v in cutter_status().items()})
 
 spec = HardwareSpec(k=2, cap=[4, 2], seed=0)
 hdh_res = run_cutter("hdh_compute_cut", hdh, spec)
+print(hdh_res.ebits)  # 1.0
+```
+
+A cutter that runs in its own environment, such as DISQCO, is called the same way once that environment is set up with its `setup.sh` script (see above). Until then, `run_cutter` raises an error that names the script to run:
+
+```py
+# Needs: bash benchmarks/external/disqco/setup.sh
 disqco_res = run_cutter("disqco_mlfm", hdh, spec)
 print(hdh_res.ebits, disqco_res.ebits)
 ```
