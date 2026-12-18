@@ -17,6 +17,13 @@ combining teledata and telegate cuts.
 - `switching_sweep.py` — exhaustive comparison on a parameterized circuit
   family where a qubit's interaction pattern shifts partway through the
   computation, sweeping how many times it shifts.
+- `hybrid_noisy_link_benchmark.py` — head-to-head noisy-link benchmark across
+  `Circuit`, `MBQC`, and `HamiltonModel` comparing pure Bell pairs, independent
+  LO cutting, and HDH Joint-LOCC / F2-rank / 3-QPU hybrid cutting with Qiskit Aer
+  for $F \in [0.90, 0.99]$ ($N = 10^5$ shots). It doesn't write to
+  `benchmarks/results/`, but regenerates the vector figures
+  `docs/img/hybrid_noisy_link_benchmark.{svg,pdf}` embedded in
+  `docs/passes.md`. Requires `pip install 'hdh[aer]'`.
 - `heuristic_vs_exhaustive.py` — compares the library's capacity-aware
   greedy partitioner (`hdh.passes.cut.compute_cut`) against a time-capped
   exhaustive enumeration of capacity-respecting assignments, on real MQT
@@ -28,12 +35,6 @@ combining teledata and telegate cuts.
   result it returns. Requires `pip install mqt.bench==2.3.0`.
   Run `python -m benchmarks.heuristic_vs_exhaustive --time-limit 300` to use
   the manuscript's per-circuit cap.
-- `hybrid_noisy_link_benchmark.py` — head-to-head noisy-link benchmark across
-  `Circuit`, `MBQC`, and `HamiltonModel` comparing pure Bell pairs, independent
-  LO cutting, and HDH Joint-LOCC / F2-rank / 3-QPU hybrid cutting on Qiskit Aer
-  for $F \in [0.90, 0.99]$ ($N = 10^5$ shots). Regenerates the vector figures
-  in `docs/img/hybrid_noisy_link_benchmark.{svg,pdf}` embedded in
-  `docs/passes.md`. Requires `pip install 'hdh[aer]' matplotlib`.
 
   A cost ratio below 1.0 does not mean the heuristic beat the optimum: it
   means the heuristic found a cheaper assignment than the capped search

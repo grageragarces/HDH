@@ -157,7 +157,7 @@ print(f"{value:.2f} ± {error:.2f}")  # about -0.12 ± 0.03
 - **Precision:** four times as many shots halve the error.
 - **Number of circuits:** the 4000 shots are spread over about 600 different circuits. Fewer steps or fewer cut links mean fewer circuits.
 - **Starting state and measurement:** the qubits start in zero and are measured in Z. To change that, pass a Qiskit circuit as `initial_state`, or a `basis` such as `"XXZZ"`.
-- **Simulator seeds:** if you set one, give each circuit a different random seed. With the same seed for all of them, the results are no longer independent, and the answer can be off by more than the error says.
+- **Simulator seeds:** if you set one, give each circuit a different random seed. With the same seed for all of them, the results are no longer independent, and the answer can be off by more than the error says. Seeds like 1, 2, 3 aren't enough either: Aer gives each shot the next seed, so circuits with neighbouring seeds reuse each other's random numbers.
 
 ### 6. Use it with the rest of HDH
 
