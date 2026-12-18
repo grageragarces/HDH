@@ -140,10 +140,38 @@ Auto-generated from the library's docstrings.
 
 ::: hdh.passes.primitives.telegate
 
-## Communication Scheduling
+## Communication Scheduling & Compression
 
 ::: hdh.passes.comm_schedule.communication_layers
 
 ::: hdh.passes.comm_schedule.pack_matching_rounds
 
 ::: hdh.passes.comm_schedule.communication_metrics
+
+::: hdh.passes.comm_schedule.aggregate_comm_bursts
+
+::: hdh.passes.comm_schedule.extract_fused_hdh_ops
+
+::: hdh.passes.comm_schedule.extract_commuting_hypergraph
+
+::: hdh.passes.comm_schedule.aggregate_koenig_pairs
+
+## External Cutters & Benchmarking Harness
+
+::: hdh.passes.external.HardwareSpec
+
+::: hdh.passes.external.ComparisonResult
+
+::: hdh.passes.external.CutterSpec
+
+::: hdh.passes.external.register_cutter
+
+::: hdh.passes.external.list_cutters
+
+::: hdh.passes.external.cutter_status
+
+::: hdh.passes.external.run_cutter
+
+::: hdh.passes.external.score_hdh_partitions
+
+::: hdh.passes.external.audit_partition_capacity
