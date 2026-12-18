@@ -376,7 +376,6 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
             continue
         xs_eb, ys_eb = [], []
         xs_rt, ys_rt = [], []
-        incomplete_pts: List[Tuple[int, float, int]] = []
         for s in sizes:
             runs = report["size_runs"][str(s)]
             feas_eb = [
@@ -385,28 +384,16 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
                 if r["results"][b]["feasible"] and r["results"][b]["ebits"] is not None
             ]
             ok_rt = [r["results"][b]["runtime_ms"] for r in runs if r["results"][b]["runtime_ms"] is not None]
+            # Only plot true 6/6 feasible averages so partial-timeout means never look artificially low.
             if len(feas_eb) == n_fam:
                 xs_eb.append(s)
                 ys_eb.append(sum(feas_eb) / len(feas_eb))
-            elif feas_eb:
-                incomplete_pts.append((s, sum(feas_eb) / len(feas_eb), len(feas_eb)))
             if ok_rt:
                 xs_rt.append(s)
                 ys_rt.append(sum(ok_rt) / len(ok_rt))
 
         if xs_eb:
             ax_eb.plot(xs_eb, ys_eb, label=lbl, color=col, marker=mk, linestyle=ls, linewidth=lw, markersize=6.0)
-        if incomplete_pts:
-            for sx, sy, cnt in incomplete_pts:
-                ax_eb.scatter([sx], [sy], facecolors="white", edgecolors=col, marker=mk, s=46, linewidths=1.4, zorder=5)
-                ax_eb.annotate(
-                    f"{cnt}/{n_fam}",
-                    (sx, sy),
-                    xytext=(4, 5),
-                    textcoords="offset points",
-                    fontsize=6.9,
-                    color=col,
-                )
         if xs_rt:
             ax_rt.plot(xs_rt, ys_rt, label=lbl, color=col, marker=mk, linestyle=ls, linewidth=lw, markersize=6.0)
 
@@ -414,7 +401,7 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
     ax_eb.set_xticklabels([f"n≈{s}" for s in sizes])
     ax_eb.set_xlabel(f"Circuit Size (Nominal Qubits, {n_fam} MQT Bench Families, Tight Heterogeneous k=4)")
     ax_eb.set_ylabel("Mean Entanglement Cost (e-bits)")
-    ax_eb.set_title(f"A. Entanglement Scaling Across n = {sizes[0]}–{sizes[-1]} (Solid = {n_fam}/{n_fam} Feasible)")
+    ax_eb.set_title(f"A. Entanglement Scaling Across n = {sizes[0]}–{sizes[-1]} ({n_fam}/{n_fam} Feasible Only; Lines Stop on Timeout)")
     ax_eb.grid(True, linestyle="--", alpha=0.35)
     ax_eb.spines["top"].set_visible(False)
     ax_eb.spines["right"].set_visible(False)
@@ -459,38 +446,55 @@ def plot_scaling_suite(report: Dict, out_dir: Path = OUT_DIR) -> Dict[str, Path]
         xs = [x + (b_idx - (n_b - 1) / 2.0) * width for x in x_reg]
         ys = []
         feas_counts = []
+        to_counts = []
         for reg in regimes:
             runs = report["regime_runs"][reg]
-            eb_all = [r["results"][b]["ebits"] for r in runs if r["results"][b]["ebits"] is not None]
-            n_f = sum(1 for r in runs if r["results"][b]["feasible"])
-            val = (sum(eb_all) / len(eb_all)) if eb_all else 0.0
+            eb_feas = [
+                r["results"][b]["ebits"]
+                for r in runs
+                if r["results"][b]["feasible"] and r["results"][b]["ebits"] is not None
+            ]
+            n_f = len(eb_feas)
+            n_to = sum(1 for r in runs if r["results"][b]["status"] == "timeout")
+            # Only draw a bar for true 6/6 feasible results; never draw misleading partial bars.
+            val = (sum(eb_feas) / n_f) if n_f == n_fam else 0.0
             ys.append(val)
             feas_counts.append(n_f)
+            to_counts.append(n_to)
             max_y = max(max_y, val)
 
         bars = ax_reg.bar(xs, ys, width=width * 0.92, label=lbl, color=col, edgecolor="#222222", linewidth=0.55)
-        for bar, val, nf in zip(bars, ys, feas_counts):
-            if nf < n_fam:
-                bar.set_hatch("///")
-                bar.set_alpha(0.65)
-            txt = f"{val:.0f}" if nf == n_fam else (f"{val:.0f}\n({nf}/{n_fam})" if val > 0 else f"0/{n_fam}")
-            ax_reg.text(
-                bar.get_x() + bar.get_width() / 2.0,
-                bar.get_height() + max_y * 0.015,
-                txt,
-                ha="center",
-                va="bottom",
-                fontsize=6.8,
-                color="#444444" if nf < n_fam else "#111111",
-                fontweight="bold" if b.startswith("hdh_") and nf == n_fam else "normal",
-            )
+        for bar, val, nf, nto in zip(bars, ys, feas_counts, to_counts):
+            if nf == n_fam:
+                ax_reg.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    bar.get_height() + max_y * 0.015,
+                    f"{val:.0f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.2,
+                    color="#111111",
+                    fontweight="bold" if b.startswith("hdh_") else "normal",
+                )
+            else:
+                reason = f"timeout ({nf}/{n_fam})" if nto > 0 else f"infeas ({nf}/{n_fam})"
+                ax_reg.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    max_y * 0.025,
+                    reason,
+                    ha="center",
+                    va="bottom",
+                    rotation=90,
+                    fontsize=6.8,
+                    color="#666666",
+                )
 
     ax_reg.set_xticks(x_reg)
     ax_reg.set_xticklabels([regime_labels.get(r, r) for r in regimes])
     ax_reg.set_ylabel(f"Mean Entanglement Cost Across {n_fam} Circuits (e-bits)")
     ax_reg.set_title(
         f"C. Capacity-Regime Comparison at n ≈ {report['regime_nominal_n']} "
-        f"(Hatched Bars = Failed/Infeasible on ≥1 of {n_fam} Circuits)"
+        f"(Only {n_fam}/{n_fam} Feasible Compilers Shown as Bars)"
     )
     ax_reg.set_ylim(0, max_y * 1.26)
     ax_reg.grid(axis="y", linestyle="--", alpha=0.35)
