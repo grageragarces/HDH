@@ -9,8 +9,11 @@ across realistic photonic/interconnect Bell-pair fidelities F in [0.90, 0.99] on
   - Panel (a): 4-qubit 2-QPU QAOA-like Circuit (live Qiskit Aer noisy-link simulation)
   - Panel (b): Sampling overhead Gamma^2 collapse across Circuit & MBQC (parallel CX/E,
                3-CX fan, K_{2,2} seam, and 3-QPU Toffoli CCX/CCZ)
-  - Panel (c): 4-qubit STO-3G H2 HamiltonModel at Trotter level m = 3 (8 steps),
+  - Panel (c): 4-qubit clustered HamiltonModel at Trotter level m = 2 (4 steps),
                showing m-independent hybrid cutting vs pure Bell pairs
+
+In panel (a), the error caused by noisy links is exact (from a density matrix), and the
+shot noise follows from Gamma^2 and the number of shots.
 
 Outputs:
   - Printed benchmark summary table (including live Qiskit Aer Monte Carlo verification)
@@ -64,27 +67,38 @@ def _monolithic_expectation(qc: QuantumCircuit, observable: str) -> float:
     return float(np.real(sv.expectation_value(Pauli(observable[::-1]))))
 
 
-def _aer_expectation(
-    qc: QuantumCircuit,
-    noise_model,
-    meas_bit_indices: List[int],
-    observable: str,
-    shots: int = 400_000,
-    seed: int = 0,
+def _exact_noisy_expectation(
+    qc: QuantumCircuit, noise_model, meas_bit_indices: List[int], observable: str
 ) -> float:
-    """Measure <observable> on Qiskit Aer with the given Bell-pair noise model."""
-    sim = AerSimulator()
-    counts = sim.run(qc, noise_model=noise_model, shots=shots, seed_simulator=seed).result().get_counts()
-    measured_qubits = [q for q, ch in enumerate(observable) if ch != "I"]
-    bits = [meas_bit_indices[q] for q in measured_qubits]
-    tot = 0.0
-    runs = 0
-    for key, cnt in counts.items():
-        outcome = key.replace(" ", "")[::-1]
-        parity = sum(outcome[b] == "1" for b in bits)
-        tot += ((-1.0) ** parity) * cnt
-        runs += cnt
-    return tot / max(1, runs)
+    """Exact <observable> (made of Z and I) of `qc` with noisy Bell pairs.
+
+    Aer can only sample a circuit in which gates depend on measurements. Here those
+    gates are controlled by the measured qubit instead, which gives the same state on
+    average, so that a density matrix can be used and there is no shot noise.
+    """
+    unconditional = QuantumCircuit(qc.num_qubits)
+    measured: Dict[int, int] = {}  # bit -> the qubit that still holds its value
+    for item in qc.data:
+        op = item.operation
+        qubits = [qc.find_bit(q).index for q in item.qubits]
+        if op.name == "measure":
+            measured[qc.find_bit(item.clbits[0]).index] = qubits[0]
+        elif op.name == "if_else":
+            bit, value = op.condition
+            assert value == 1 and op.blocks[1:] in ((), (None,))
+            control = measured[qc.find_bit(bit).index]
+            body = op.blocks[0]
+            for inner in body.data:
+                targets = [qubits[body.find_bit(q).index] for q in inner.qubits]
+                unconditional.append(inner.operation.control(), [control, *targets])
+        else:
+            measured = {bit: q for bit, q in measured.items() if q not in qubits}
+            unconditional.append(op, qubits)
+    final = [measured[meas_bit_indices[q]] for q, ch in enumerate(observable) if ch != "I"]
+    unconditional.save_expectation_value(Pauli("Z" * len(final)), final)
+    sim = AerSimulator(method="density_matrix")
+    result = sim.run(unconditional, noise_model=noise_model, shots=1).result()
+    return float(result.data()["expectation_value"])
 
 
 def _bell_noise_model(bell_fidelity: float) -> NoiseModel:
@@ -136,7 +150,7 @@ def run_panel_a_circuit_benchmark() -> Dict[str, object]:
     obs = "ZZZZ"
     exact_val = _monolithic_expectation(qc_ref, obs)
 
-    # 1. Pure Bell pairs (5 ebits, Gamma^2 = 1)
+    # 1. Pure Bell pairs (Gamma^2 = 1)
     hyb_pure_bell = apply_hybrid_cut(g, parts, max_gamma_sq=1.0, cutting_mode="joint_locc")
     em_pure_bell = to_hybrid_distributed_qiskit(hyb_pure_bell, basis=obs, exact=True)
 
@@ -176,35 +190,35 @@ def run_panel_a_circuit_benchmark() -> Dict[str, object]:
     for q in range(4):
         dc_1ebit_ref.measure(q, 2 + q)
 
-    noisy_5ebit = [
-        _aer_expectation(
+    noisy_pure_bell = [
+        _exact_noisy_expectation(
             em_pure_bell.circuits[0],
             em_pure_bell.noise_models(bell_fidelity=F)[0],
             em_pure_bell.meas_bit_indices[0],
             obs,
-            shots=80_000,
-            seed=10 + i,
         )
-        for i, F in enumerate(FIDELITIES)
+        for F in FIDELITIES
     ]
     noisy_1ebit = [
-        _aer_expectation(
-            dc_1ebit_ref,
-            _bell_noise_model(F),
-            [2, 3, 4, 5],
-            obs,
-            shots=80_000,
-            seed=50 + i,
-        )
-        for i, F in enumerate(FIDELITIES)
+        _exact_noisy_expectation(dc_1ebit_ref, _bell_noise_model(F), [2, 3, 4, 5], obs)
+        for F in FIDELITIES
     ]
     noisy_0ebit = [exact_val for _ in FIDELITIES]
 
+    # Count the Bell pairs in the circuits themselves, so the labels can't be wrong.
+    def named(name: str, emitted) -> str:
+        pairs = emitted.bell_pairs
+        return f"{name} ({pairs} ebit{'' if pairs == 1 else 's'})"
+
+    assert em_indep.bell_pairs == em_joint.bell_pairs == 1  # as in `dc_1ebit_ref`
     specs = [
-        ("Pure Bell pairs (5 ebits)", 5, em_pure_bell.gamma_sq, noisy_5ebit),
-        ("Independent LO hybrid (1 ebit)", 1, em_indep.gamma_sq, noisy_1ebit),
-        ("Joint-LOCC hybrid (1 ebit)", 1, em_joint.gamma_sq, noisy_1ebit),
-        ("Pure cutting (0 ebits)", 0, em_pure_cut.gamma_sq, noisy_0ebit),
+        (named(name, emitted), emitted.bell_pairs, emitted.gamma_sq, vals)
+        for name, emitted, vals in [
+            ("Pure Bell pairs", em_pure_bell, noisy_pure_bell),
+            ("Independent LO hybrid", em_indep, noisy_1ebit),
+            ("Joint-LOCC hybrid", em_joint, noisy_1ebit),
+            ("Pure cutting", em_pure_cut, noisy_0ebit),
+        ]
     ]
     results: Dict[str, Dict[str, object]] = {}
     for label, eb, g2, vals in specs:
@@ -221,16 +235,19 @@ def run_panel_a_circuit_benchmark() -> Dict[str, object]:
 
     # Direct live Qiskit Aer Monte Carlo execution of the actual emitted QPD ensembles at F = 0.94!
     sim = AerSimulator()
+    # Not 1, 2, 3...: Aer gives each shot the next seed, so those would repeat shots.
+    seeds = np.random.default_rng(42)
     aer_checks = {}
     for label, em_mc in [
-        ("Pure Bell pairs (5 ebits)", to_hybrid_distributed_qiskit(hyb_pure_bell, shots=20_000, basis=obs, seed=42)),
-        ("Independent LO hybrid (1 ebit)", em_indep),
-        ("Joint-LOCC hybrid (1 ebit)", em_joint),
+        (named("Pure Bell pairs", em_pure_bell), to_hybrid_distributed_qiskit(hyb_pure_bell, shots=20_000, basis=obs, seed=42)),
+        (named("Independent LO hybrid", em_indep), em_indep),
+        (named("Joint-LOCC hybrid", em_joint), em_joint),
     ]:
         nms = em_mc.noise_models(bell_fidelity=0.94)
         counts = [
-            sim.run(qc, noise_model=nm, shots=s, seed_simulator=100 + i).result().get_counts()
-            for i, (qc, nm, s) in enumerate(zip(em_mc.circuits, nms, em_mc.shots))
+            sim.run(qc, noise_model=nm, shots=s, seed_simulator=int(seeds.integers(2**31)))
+            .result().get_counts()
+            for qc, nm, s in zip(em_mc.circuits, nms, em_mc.shots)
         ]
         est_mc, se_mc = em_mc.expectation_value(counts, obs)
         aer_checks[label] = (est_mc, se_mc, abs(est_mc - exact_val))
@@ -446,14 +463,10 @@ def make_figure(
 
     # --- Panel (a): Circuit noisy-link RMSE ---
     ax = axes[0]
-    styles_a = {
-        "Pure Bell pairs (5 ebits)": ("#d62728", "o", "--"),
-        "Independent LO hybrid (1 ebit)": ("#ff7f0e", "s", "-."),
-        "Joint-LOCC hybrid (1 ebit)": ("#1f77b4", "^", "-"),
-        "Pure cutting (0 ebits)": ("#2ca02c", "D", ":"),
-    }
-    for label, data in panel_a["methods"].items():
-        col, mk, ls = styles_a[label]
+    styles_a = [
+        ("#d62728", "o", "--"), ("#ff7f0e", "s", "-."), ("#1f77b4", "^", "-"), ("#2ca02c", "D", ":"),
+    ]
+    for (label, data), (col, mk, ls) in zip(panel_a["methods"].items(), styles_a):
         ax.plot(
             FIDELITIES,
             data["rmse"],

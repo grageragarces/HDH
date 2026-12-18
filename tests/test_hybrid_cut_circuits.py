@@ -832,7 +832,9 @@ def test_large_batch_analytic_o_r_joint_sampling_aer():
     assert sum(emitted.shots) == 4000
 
     sim = AerSimulator()
-    counts = [sim.run(qc, shots=s, seed_simulator=i).result().get_counts() for i, (qc, s) in enumerate(zip(emitted.circuits, emitted.shots))]
+    seeds = np.random.default_rng(0)  # neighbouring seeds would repeat each other's shots
+    counts = [sim.run(qc, shots=s, seed_simulator=int(seeds.integers(2**31))).result().get_counts()
+              for qc, s in zip(emitted.circuits, emitted.shots)]
     obs = "Z" + "I" * (n_pairs - 1) + "Z" + "I" * (n_pairs - 1)
     est, se = emitted.expectation_value(counts, obs)
 

@@ -642,15 +642,17 @@ To compare pure Bell-pair distribution, independent LO cutting, and HDH's Joint-
 
 ![Head-to-head noisy-link benchmark across Circuit, MBQC, and HamiltonModel](img/hybrid_noisy_link_benchmark.svg)
 
-* **Panel (a) — `Circuit` (4-qubit 2-QPU QAOA-like workload, live Qiskit Aer):** Keeping the single strong cross-QPU `CX` on one Bell pair while jointly cutting the two parallel weak `RZZ`/`RXX` layers cuts Bell pairs by **80%** (`5 → 1 ebit`) and lowers total RMSE by **4.3×** at $F = 0.90$ (`0.1252 → 0.0293`), **4.2×** at $F = 0.94$ (`0.0839 → 0.0199`), and **3.7×** at $F = 0.96$ (`0.0603 → 0.0163`), while also beating both independent LO hybrid ($\Gamma^2 = 22.4 \to 18.1$) and pure cutting (`0 ebits`, $\Gamma^2 = 162.7$) across the entire fidelity range.
+* **Panel (a) — `Circuit` (4-qubit 2-QPU QAOA-like workload, Qiskit Aer):** Keeping the single strong cross-QPU `CX` on one Bell pair while jointly cutting the two parallel weak `RZZ`/`RXX` layers cuts Bell pairs by **80%** (`5 → 1 ebit`). This lowers total RMSE by **2.6×** at $F = 0.90$ (`0.0874 → 0.0331`), **2.5×** at $F = 0.94$ (`0.0562 → 0.0226`), and **2.1×** at $F = 0.96$ (`0.0388 → 0.0181`). It also beats independent LO hybrid ($\Gamma^2 = 22.4 \to 18.1$) and pure cutting (`0 ebits`, $\Gamma^2 = 162.7$) at every fidelity shown.
+    * **When not to cut:** with very clean links, pure Bell pairs are better (`0.0106` against `0.0138` at $F = 0.99$). Cutting then adds more shot noise than the link noise it avoids.
+    * **With `share_pairs=True`:** letting gates [share Bell pairs](models.md#sharing-bell-pairs-between-gates) takes the circuit without cuts from 5 pairs to 4, but hardly changes its error (`0.0874 → 0.0850` at $F = 0.90$).
 * **Panel (b) — `Circuit` & `MBQC` sampling-overhead collapse:** Joint multi-gate LOCC reduces $\Gamma^2$ by **1.7×** on 2 parallel `CX`/`E` gates (`81 → 49`) and **3.2×** on 3 parallel gates (`729 → 225`); exact $\mathbb{F}_2$-rank seam compression reduces a 3-`CX`/MBQC fan by **81×** (`729 → 9`) and a $K_{2,2}$ seam by **729×** (`6,561 → 9`); and nested 3-QPU cutting reduces a 3-QPU Toffoli (`ccx`/`ccz`) by **11,117×** (`531,441 → 47.8`) relative to a 6-CNOT decomposition.
 * **Panel (c) — `HamiltonModel` (4-qubit clustered model, $m = 2$, 4 Trotter steps):** Cutting weak cross-QPU terms once above Trotterization with Joint-LOCC cuts total Bell pairs by **57%** (`28 → 12 ebits`, $\Gamma^2 = 80.8$) and beats both pure Bell pairs (`0.6937 → 0.5511` at $F = 0.96$) and independent LO hybrid (`16 ebits`), while pure cutting remains infeasible ($\Gamma^2 \approx 9.7 \times 10^8$).
 
 | Benchmark / Model | Strategy | Bell Pairs | $\Gamma^2$ | RMSE ($F=0.90$) | RMSE ($F=0.96$) | RMSE ($F=0.99$) |
 |---|---|---:|---:|---:|---:|---:|
-| **Circuit** (4q QAOA-like) | Pure Bell pairs | 5 | 1.0 | 0.1252 | 0.0603 | 0.0151 |
-| **Circuit** (4q QAOA-like) | Independent LO hybrid | 1 | 22.4 | 0.0301 | 0.0176 | 0.0150 |
-| **Circuit** (4q QAOA-like) | **Joint-LOCC hybrid** | **1** | **18.1** | **0.0293** | **0.0163** | **0.0135** |
+| **Circuit** (4q QAOA-like) | Pure Bell pairs | 5 | 1.0 | 0.0874 | 0.0388 | **0.0106** |
+| **Circuit** (4q QAOA-like) | Independent LO hybrid | 1 | 22.4 | 0.0338 | 0.0192 | 0.0152 |
+| **Circuit** (4q QAOA-like) | **Joint-LOCC hybrid** | **1** | **18.1** | **0.0331** | **0.0181** | 0.0138 |
 | **Circuit** (4q QAOA-like) | Pure cutting | 0 | 162.7 | 0.0403 | 0.0403 | 0.0403 |
 | **HamiltonModel** (4q, $m=2$) | Pure Bell pairs | 28 | 1.0 | 0.7685 | 0.6937 | 0.4620 |
 | **HamiltonModel** (4q, $m=2$) | LO hybrid | 16 | 83.4 | 0.7444 | 0.5966 | 0.3981 |
